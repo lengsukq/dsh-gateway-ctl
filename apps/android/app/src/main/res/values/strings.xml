@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">DSH 远程</string>
+    <string name="setup_brand_subtitle">远程网关 · 手机端</string>
+    <string name="setup_hero_title">在手机上，接着电脑端的会话</string>
     <string name="notification_channel_service">后台通知服务</string>
     <string name="notification_channel_needs_action">需要你处理</string>
     <string name="notification_channel_session_done">会话结束</string>

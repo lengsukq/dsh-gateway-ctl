@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "dsh-gateway-notifier"
+rootProject.name = "dsh-gateway-ctl"
 include(":app")

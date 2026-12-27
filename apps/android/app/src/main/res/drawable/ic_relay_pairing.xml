@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Desktop QR code relayed to the phone's scanner. The adjacent copy explains the action. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="200dp"
+    android:height="65dp"
+    android:viewportWidth="216"
+    android:viewportHeight="70">
+    <path
+        android:pathData="M73,35h40m27,0h14"
+        android:strokeColor="@color/relay_track"
+        android:strokeLineCap="round"
+        android:strokeWidth="2" />
+    <path
+        android:pathData="M113,35l13,-8 13,8 -13,8z"
+        android:fillColor="@color/relay_surface"
+        android:strokeColor="@color/brand"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.8" />
+    <path
+        android:pathData="M27,17h41a5,5 0,0 1,5 5v24a5,5 0,0 1,-5 5H27a5,5 0,0 1,-5 -5V22a5,5 0,0 1,5 -5zM47.5,51v6m-11,0h22M159,11h22a5,5 0,0 1,5 5v38a5,5 0,0 1,-5 5h-22a5,5 0,0 1,-5 -5V16a5,5 0,0 1,5 -5zm8,42h6"
+        android:strokeColor="@color/text_secondary"
+        android:strokeLineCap="round"
+        android:strokeWidth="2" />
+    <path
+        android:pathData="M39,26h6v6h-6zM50,26h6v6h-6zM39,37h6v6h-6zM50,37h3v3h3v3h-6zM124,34h4v2h-4z"
+        android:fillColor="@color/brand" />
+    <path
+        android:pathData="M162,31v-4h4m8,0h4v4m0,7v4h-4m-8,0h-4v-4m0,-3.5h16"
+        android:strokeColor="@color/brand"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.8" />
+</vector>

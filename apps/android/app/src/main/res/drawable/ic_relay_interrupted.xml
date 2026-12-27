@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="40dp"
+    android:height="40dp"
+    android:viewportWidth="40"
+    android:viewportHeight="40">
+    <path
+        android:pathData="M11,0h18a11,11 0,0 1,11 11v18a11,11 0,0 1,-11 11H11A11,11 0,0 1,0 29V11A11,11 0,0 1,11 0z"
+        android:fillColor="@color/relay_surface" />
+    <path
+        android:pathData="M9,20h5m12,0h5M16,14l8,12m-1,-14l-2,5m-2,6l-2,5"
+        android:strokeColor="@color/brand"
+        android:strokeLineCap="round"
+        android:strokeWidth="2" />
+</vector>

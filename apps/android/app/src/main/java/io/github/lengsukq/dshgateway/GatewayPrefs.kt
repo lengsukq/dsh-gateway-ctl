@@ -18,6 +18,7 @@ object GatewayPrefs {
     private const val PREFS_NAME = "dsh_gateway_prefs"
     private const val KEY_SERVER = "server_base_url"
     private const val KEY_NOTIFICATIONS = "notifications_enabled"
+    private const val KEY_NOTIFICATION_INVITATION = "notification_invitation_seen"
     private const val KEY_LAST_SEQ = "notifications_last_seq"
     private const val KEY_STATUS = "notification_status"
     private const val KEY_COOKIE_SEALED = "gateway_cookie_header_sealed"
@@ -86,6 +87,13 @@ object GatewayPrefs {
 
     fun setNotificationsEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_NOTIFICATIONS, enabled).apply()
+    }
+
+    fun hasSeenNotificationInvitation(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_NOTIFICATION_INVITATION, false)
+
+    fun markNotificationInvitationSeen(context: Context) {
+        prefs(context).edit().putBoolean(KEY_NOTIFICATION_INVITATION, true).apply()
     }
 
     fun lastSeq(context: Context): Long =

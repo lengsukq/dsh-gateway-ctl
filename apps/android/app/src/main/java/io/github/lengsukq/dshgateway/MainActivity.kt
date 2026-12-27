@@ -18,8 +18,8 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
-import android.view.Menu
 import android.view.View
+import android.view.Gravity
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
@@ -28,10 +28,12 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -42,31 +44,33 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.PopupMenu
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.AccessibilityDelegateCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "DshGatewayMain"
         private const val STATE_PENDING_SESSION = "pending_session_id"
-        private const val MENU_TOGGLE_NOTIFICATIONS = 1
-        private const val MENU_RETRY_NOTIFICATIONS = 2
-        private const val MENU_RELOAD = 3
-        private const val MENU_SCAN = 4
-        private const val MENU_CHANGE_SERVER = 5
-        private const val MENU_NOTIFICATION_SETTINGS = 6
-        private const val MENU_BATTERY_OPTIMIZATION = 7
-        private const val MENU_CLEAR_LOGIN = 8
+        private const val STATE_SETUP = "showing_setup"
+        private const val STATE_MANUAL = "showing_manual"
+        private const val STATE_SETTINGS = "showing_settings"
+        private const val LOGIN_PATH = "/__gw/login"
+        private const val PAIR_PATH = "/__gw/pair"
     }
 
-    private lateinit var rootView: View
+    private val addresses by lazy { GatewayAddresses(this, settingsPanel) }
+    private lateinit var rootView: FrameLayout
     private lateinit var webContainer: LinearLayout
     private lateinit var setupPanel: ScrollView
     private lateinit var webView: WebView
@@ -76,29 +80,51 @@ class MainActivity : AppCompatActivity() {
     private lateinit var serverUrlInput: EditText
     private lateinit var setupCancelButton: Button
     private lateinit var pageProgress: ProgressBar
+    private lateinit var settingsPanel: GatewaySettingsView
+    private lateinit var workbenchPanel: GatewayWorkbenchView
+    private lateinit var bottomNav: GatewayBottomBar
     private val handler = Handler(Looper.getMainLooper())
+    private val uploadExecutor = Executors.newSingleThreadExecutor()
 
     private var serverBaseUrl: String? = null
     private var inForeground = false
     private var pageLoaded = false
+    private var pageProblem: WebProblem? = null
+    private var pageProblemUrl: String? = null
     private var pendingSessionId: String? = null
     private var pluginOpenAttempts = 0
     private var openFallbackAttempted = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var statusReceiverRegistered = false
-    private var lastServiceMessage: String? = null
+    private var notificationStartFailed = false
+    private var enterWorkbenchOnReady = true
+
+    private enum class WebProblem(val title: String, val detail: String) {
+        NETWORK("无法打开网关", "检查手机网络和网关是否在线，再试一次。"),
+        CERTIFICATE("无法验证网关身份", "请检查网关的 HTTPS 证书或使用正确的地址。"),
+        PAIR_EXPIRED("配对码已失效", "请在电脑端网关面板刷新二维码，再用手机扫描。"),
+        PAIR_UNAVAILABLE("暂时无法配对", "确认电脑上的 DSH 正在运行后，刷新二维码再扫描。"),
+    }
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != NotificationService.STATUS_ACTION) return
-            lastServiceMessage = intent.getStringExtra(NotificationService.EXTRA_MESSAGE)
+            notificationStartFailed = false
             refreshToolbar()
         }
     }
 
     private val scanLauncher = registerForActivityResult(ScanContract()) { result ->
         if (result.contents != null) handleScannedText(result.contents)
+        else if (result.originalIntent?.getBooleanExtra(GatewayScannerActivity.EXTRA_USE_MANUAL, false) == true) {
+            showSetupPanel(manual = true)
+        }
     }
+
+    private val cameraPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) openScanner() else showScanFallback("未允许使用相机。你仍可以输入地址或粘贴配对链接。")
+        }
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -108,23 +134,35 @@ class MainActivity : AppCompatActivity() {
                 refreshToolbar()
                 ensureNotificationService(force = true)
             } else {
-                GatewayPrefs.setNotificationsEnabled(this, false)
-                Toast.makeText(this, "未授予通知权限，可在系统设置中开启。", Toast.LENGTH_LONG).show()
+                // Keep the user's preference; Android permission is shown separately in Settings.
                 refreshToolbar()
             }
         }
 
     private val fileChooserLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val callback = filePathCallback
+        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            val callback = filePathCallback ?: return@registerForActivityResult
             filePathCallback = null
-            if (callback != null) {
-                val payload = if (result.resultCode == RESULT_OK) {
-                    WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
-                } else {
-                    null
+            if (uris.isEmpty()) {
+                callback.onReceiveValue(null)
+                return@registerForActivityResult
+            }
+            uploadExecutor.execute {
+                try {
+                    val staged = uris.map { UploadStaging.stage(this, it) }
+                    handler.post {
+                        if (isDestroyed) callback.onReceiveValue(null)
+                        else callback.onReceiveValue(staged.map { it.uri }.toTypedArray())
+                    }
+                } catch (error: IOException) {
+                    Log.w(TAG, "selected upload could not be read", error)
+                    handler.post {
+                        if (!isDestroyed) {
+                            Toast.makeText(this, "无法读取所选文件：${error.message ?: "请重新选择"}", Toast.LENGTH_LONG).show()
+                        }
+                        callback.onReceiveValue(null)
+                    }
                 }
-                callback.onReceiveValue(payload)
             }
         }
 
@@ -134,6 +172,7 @@ class MainActivity : AppCompatActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(R.layout.activity_main)
         bindViews()
+        uploadExecutor.execute { UploadStaging.prune(this) }
         applyWindowInsets()
         configureWebView()
         setupListeners()
@@ -147,13 +186,29 @@ class MainActivity : AppCompatActivity() {
         } else {
             showSetupPanel()
         }
+        if (savedInstanceState?.getBoolean(STATE_SETUP) == true) {
+            showSetupPanel(
+                manual = savedInstanceState.getBoolean(STATE_MANUAL),
+                preserveInput = true,
+            )
+        } else if (savedInstanceState?.getBoolean(STATE_SETTINGS) == true) {
+            showGatewayPanel(settings = true)
+        }
         refreshToolbar()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    workbenchPanel.visibility == View.VISIBLE -> {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    }
+                    settingsPanel.visibility == View.VISIBLE -> showWorkbench()
                     setupPanel.visibility == View.VISIBLE ->
-                        if (serverBaseUrl != null) showWebPanel() else finish()
+                        if (findViewById<View>(R.id.manual_form).visibility == View.VISIBLE) showManualForm(false)
+                        else if (serverBaseUrl != null) showWebPanel() else finish()
+                    pageProblem != null && webView.canGoBack() -> webView.goBack()
                     webView.canGoBack() -> webView.goBack()
+                    webContainer.visibility == View.VISIBLE && serverBaseUrl != null -> showWorkbench()
                     else -> {
                         isEnabled = false
                         onBackPressedDispatcher.onBackPressed()
@@ -168,18 +223,23 @@ class MainActivity : AppCompatActivity() {
         Log.d(TAG, "onNewIntent")
         setIntent(intent)
         handleSessionIntent(intent)
+        if (serverBaseUrl != null && pendingSessionId != null) showWebPanel()
         attemptOpenPendingSession()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_PENDING_SESSION, pendingSessionId)
+        outState.putBoolean(STATE_SETUP, setupPanel.visibility == View.VISIBLE)
+        outState.putBoolean(STATE_MANUAL, findViewById<View>(R.id.manual_form).visibility == View.VISIBLE)
+        outState.putBoolean(STATE_SETTINGS, settingsPanel.visibility == View.VISIBLE)
     }
 
     override fun onResume() {
         super.onResume()
         inForeground = true
         if (serverBaseUrl != null) syncWebSession()
+        if (workbenchPanel.visibility == View.VISIBLE) workbenchPanel.start()
         ensureNotificationService(force = false)
         refreshToolbar()
         attemptOpenPendingSession()
@@ -187,6 +247,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         inForeground = false
+        workbenchPanel.stop()
         CookieManager.getInstance().flush()
         super.onPause()
     }
@@ -198,6 +259,9 @@ class MainActivity : AppCompatActivity() {
             try { unregisterReceiver(statusReceiver) } catch (_: IllegalArgumentException) { /* already gone */ }
             statusReceiverRegistered = false
         }
+        addresses.stop()
+        workbenchPanel.stop()
+        uploadExecutor.shutdownNow()
         handler.removeCallbacksAndMessages(null)
         webView.stopLoading()
         webView.destroy()
@@ -215,27 +279,74 @@ class MainActivity : AppCompatActivity() {
         serverUrlInput = findViewById(R.id.server_url_input)
         setupCancelButton = findViewById(R.id.setup_cancel_button)
         pageProgress = findViewById(R.id.page_progress)
+        ViewCompat.setAccessibilityHeading(findViewById(R.id.setup_title), true)
+        ViewCompat.setAccessibilityHeading(findViewById(R.id.web_error_title), true)
+        ViewCompat.setScreenReaderFocusable(findViewById(R.id.status_action), true)
+        workbenchPanel = GatewayWorkbenchView(this).apply {
+            visibility = View.GONE
+            onOpenSession = ::openSessionFromWorkbench
+            onOpenConnection = { showGatewayPanel(settings = false) }
+        }
+        rootView.addView(workbenchPanel, FrameLayout.LayoutParams(-1, -1).apply {
+            bottomMargin = dp(64)
+        })
+        settingsPanel = GatewaySettingsView(this).apply { visibility = View.GONE }
+        rootView.addView(settingsPanel, FrameLayout.LayoutParams(-1, -1).apply {
+            bottomMargin = dp(64)
+        })
+        (webContainer.layoutParams as? FrameLayout.LayoutParams)?.bottomMargin = dp(64)
+        bottomNav = GatewayBottomBar(this).apply {
+            visibility = View.GONE
+            onSelect = ::selectGatewayTab
+        }
+        rootView.addView(bottomNav, FrameLayout.LayoutParams(-1, dp(64), Gravity.BOTTOM))
     }
 
     private fun applyWindowInsets() {
         ViewCompat.setOnApplyWindowInsetsListener(rootView) { view, insets ->
             val bars = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime(),
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime() or
+                    WindowInsetsCompat.Type.displayCutout(),
             )
-            view.setPadding(0, bars.top, 0, bars.bottom)
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
         val night = (resources.configuration.uiMode and
             android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
-        WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = !night
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !night
+            isAppearanceLightNavigationBars = !night
+        }
     }
 
     private fun setupListeners() {
         setupCancelButton.setOnClickListener { showWebPanel() }
+        findViewById<Button>(R.id.manual_toggle).setOnClickListener {
+            showManualForm(findViewById<View>(R.id.manual_form).visibility != View.VISIBLE)
+        }
         findViewById<Button>(R.id.open_login_button).setOnClickListener { openServerFromInput() }
-        findViewById<Button>(R.id.scan_button).setOnClickListener { launchScanner() }
-        findViewById<ImageButton>(R.id.menu_button).setOnClickListener { showMenu() }
+        val roleButton = object : AccessibilityDelegateCompat() {
+            override fun onInitializeAccessibilityNodeInfo(
+                host: View,
+                info: AccessibilityNodeInfoCompat,
+            ) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = Button::class.java.name
+            }
+        }
+        findViewById<View>(R.id.scan_button).apply {
+            ViewCompat.setAccessibilityDelegate(this, roleButton)
+            setOnClickListener { launchScanner() }
+        }
+        findViewById<ImageButton>(R.id.menu_button).setOnClickListener { showGatewayPanel(settings = true) }
+        findViewById<View>(R.id.status_action).apply {
+            ViewCompat.setAccessibilityDelegate(this, roleButton)
+            setOnClickListener { showGatewayPanel(settings = true) }
+        }
+        findViewById<Button>(R.id.web_retry_button).setOnClickListener { recoverWebPage() }
+        findViewById<Button>(R.id.web_edit_button).setOnClickListener { showSetupPanel(manual = true) }
+        findViewById<Button>(R.id.web_rescan_button).setOnClickListener { launchScanner() }
         serverUrlInput.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO) {
                 openServerFromInput()
@@ -264,6 +375,9 @@ class MainActivity : AppCompatActivity() {
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
             allowFileAccess = false
             allowContentAccess = true
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
@@ -287,15 +401,29 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 pageLoaded = false
+                if (url != null && url == pageProblemUrl) {
+                    super.onPageStarted(view, url, favicon)
+                    return
+                }
+                pageProblemUrl = null
+                renderWebProblem(null)
                 super.onPageStarted(view, url, favicon)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
+                if (pageProblem != null) return
                 pageLoaded = true
                 pageProgress.progress = 100
                 syncWebSession()
                 ensureNotificationService(force = false)
                 attemptOpenPendingSession()
+                val path = url?.let { Uri.parse(it).path }.orEmpty()
+                if (pendingSessionId == null && enterWorkbenchOnReady && settingsPanel.visibility != View.VISIBLE &&
+                    path != LOGIN_PATH && path != PAIR_PATH &&
+                    GatewayUrl.hasGatewayCredential(GatewayPrefs.cookieHeader(this@MainActivity).orEmpty())) {
+                    enterWorkbenchOnReady = false
+                    showWorkbench()
+                }
             }
 
             override fun onReceivedError(
@@ -304,19 +432,35 @@ class MainActivity : AppCompatActivity() {
                 error: WebResourceError?,
             ) {
                 if (request?.isForMainFrame == true) {
-                    pageLoaded = false
-                    Toast.makeText(
-                        this@MainActivity,
-                        "页面加载失败：${error?.description ?: "网络错误"}",
-                        Toast.LENGTH_SHORT,
-                    ).show()
+                    renderWebProblem(
+                        if (error?.errorCode == ERROR_FAILED_SSL_HANDSHAKE) WebProblem.CERTIFICATE
+                        else WebProblem.NETWORK,
+                    )
                 }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?, request: WebResourceRequest?, response: WebResourceResponse?,
+            ) {
+                if (request?.isForMainFrame != true) return
+                val path = request.url.path
+                val code = response?.statusCode ?: return
+                // The gateway owns password errors and its lockout page.
+                if (path == LOGIN_PATH) return
+                val problem = when {
+                    path == PAIR_PATH && code == 400 -> WebProblem.PAIR_EXPIRED
+                    path == PAIR_PATH && code >= 500 -> WebProblem.PAIR_UNAVAILABLE
+                    code >= 500 -> WebProblem.NETWORK
+                    else -> null
+                } ?: return
+                pageProblemUrl = request.url.toString()
+                renderWebProblem(problem)
             }
         }
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 pageProgress.progress = newProgress
-                pageProgress.visibility = if (newProgress >= 100) View.INVISIBLE else View.VISIBLE
+                pageProgress.visibility = if (newProgress >= 100 || pageProblem != null) View.INVISIBLE else View.VISIBLE
             }
 
             override fun onShowFileChooser(
@@ -327,16 +471,13 @@ class MainActivity : AppCompatActivity() {
                 this@MainActivity.filePathCallback?.onReceiveValue(null)
                 this@MainActivity.filePathCallback = filePathCallback
                 return try {
-                    fileChooserLauncher.launch(
-                        fileChooserParams?.createIntent()
-                            ?: Intent(Intent.ACTION_GET_CONTENT)
-                                .addCategory(Intent.CATEGORY_OPENABLE)
-                                .setType("*/*"),
-                    )
+                    fileChooserLauncher.launch(UploadRequest.mimeTypes(fileChooserParams?.acceptTypes))
                     true
-                } catch (error: ActivityNotFoundException) {
+                } catch (error: RuntimeException) {
+                    Log.w(TAG, "file chooser could not be opened", error)
                     this@MainActivity.filePathCallback = null
                     filePathCallback?.onReceiveValue(null)
+                    Toast.makeText(this@MainActivity, "无法打开文件选择器", Toast.LENGTH_SHORT).show()
                     false
                 }
             }
@@ -351,14 +492,39 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun renderWebProblem(problem: WebProblem?) {
+        pageProblem = problem
+        val panel = findViewById<View>(R.id.web_error_panel)
+        panel.visibility = if (problem == null) View.GONE else View.VISIBLE
+        webView.visibility = if (problem == null) View.VISIBLE else View.INVISIBLE
+        if (problem == null) return
+        pageLoaded = false
+        pageProgress.visibility = View.INVISIBLE
+        findViewById<TextView>(R.id.web_error_title).text = problem.title
+        findViewById<TextView>(R.id.web_error_message).text = problem.detail
+        val pair = problem == WebProblem.PAIR_EXPIRED || problem == WebProblem.PAIR_UNAVAILABLE ||
+            webView.url?.let { Uri.parse(it).path == PAIR_PATH } == true
+        findViewById<Button>(R.id.web_rescan_button).visibility = if (pair) View.VISIBLE else View.GONE
+        findViewById<Button>(R.id.web_retry_button).text = if (pair) "改用口令登录" else "重试"
+    }
+
+    private fun recoverWebPage() {
+        val base = serverBaseUrl ?: return
+        val pair = findViewById<Button>(R.id.web_rescan_button).visibility == View.VISIBLE
+        pageProblemUrl = null
+        renderWebProblem(null)
+        showWebPanel()
+        if (pair) webView.loadUrl("$base$LOGIN_PATH") else webView.reload()
+    }
+
     private fun handleSessionIntent(intent: Intent?) {
         val source = intent ?: return
         val sessionId = source.getStringExtra(NotificationService.EXTRA_SESSION_ID) ?: return
-        Log.d(TAG, "session notification for $sessionId")
         source.removeExtra(NotificationService.EXTRA_SESSION_ID)
         setIntent(Intent(source))
         if (!GatewayUrl.isValidSessionId(sessionId)) return
         pendingSessionId = sessionId
+        enterWorkbenchOnReady = false
         pluginOpenAttempts = 0
         openFallbackAttempted = false
     }
@@ -373,7 +539,6 @@ class MainActivity : AppCompatActivity() {
         if (uri.host != baseHost) return
         if (uri.path?.startsWith("/__gw/login") == true || uri.path?.startsWith("/__gw/pair") == true) return
         if (GatewayPrefs.cookieHeader(this).isNullOrBlank()) return
-        Log.d(TAG, "opening pending session $sessionId")
         val quoted = JSONObject.quote(sessionId)
         webView.evaluateJavascript(
             "(function(){try{return !!(window.__dshGatewayOpenSession && window.__dshGatewayOpenSession($quoted));}catch(e){return false;}})()",
@@ -414,9 +579,6 @@ class MainActivity : AppCompatActivity() {
             refreshToolbar()
             return
         }
-        if (previous.isBlank()) {
-            Toast.makeText(this, "已登录网关；可在菜单中开启后台通知。", Toast.LENGTH_SHORT).show()
-        }
         refreshToolbar()
         if (GatewayPrefs.notificationsEnabled(this)) ensureNotificationService(force = true)
     }
@@ -433,144 +595,157 @@ class MainActivity : AppCompatActivity() {
         }
         try {
             if (force) NotificationService.restart(this) else NotificationService.start(this)
+            notificationStartFailed = false
         } catch (error: RuntimeException) {
             Log.e(TAG, "foreground notification service could not be started", error)
-            Toast.makeText(this, "系统暂时不允许启动后台通知服务。", Toast.LENGTH_SHORT).show()
+            notificationStartFailed = true
+            refreshToolbar()
         }
     }
 
+    private fun offerNotifications() {
+        GatewayPrefs.markNotificationInvitationSeen(this)
+        AlertDialog.Builder(this)
+            .setTitle("接收会话提醒？")
+            .setMessage("会话需要你处理或结束时，手机会提醒你。开启后会显示一条后台运行通知。")
+            .setNegativeButton("暂不开启", null)
+            .setPositiveButton("开启通知") { _, _ -> enableNotifications() }
+            .show()
+    }
+
     private fun enableNotifications() {
-        if (!hasNotificationPermission()) {
-            GatewayPrefs.setNotificationsEnabled(this, true)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-            return
-        }
         GatewayPrefs.setNotificationsEnabled(this, true)
-        GatewayPrefs.setNotificationStatus(this, NotificationService.STATUS_CONNECTING)
-        refreshToolbar()
-        if (GatewayPrefs.cookieHeader(this).isNullOrBlank()) {
-            Toast.makeText(this, "请先登录网关，登录后会自动连接通知。", Toast.LENGTH_SHORT).show()
-            return
+        if (hasNotificationPermission()) {
+            retryNotifications()
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            openNotificationSettings()
         }
+        refreshToolbar()
+    }
+
+    private fun retryNotifications() {
+        if (GatewayPrefs.cookieHeader(this).isNullOrBlank() || !hasNotificationPermission()) return
+        notificationStartFailed = false
+        GatewayPrefs.setNotificationStatus(this, NotificationService.STATUS_CONNECTING)
         ensureNotificationService(force = true)
+        refreshToolbar()
     }
 
     private fun disableNotifications() {
         GatewayPrefs.setNotificationsEnabled(this, false)
         GatewayPrefs.setNotificationStatus(this, NotificationService.STATUS_DISABLED)
+        notificationStartFailed = false
         NotificationService.stop(this)
         refreshToolbar()
     }
 
-    private fun hasNotificationPermission(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
-        return ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
+    private fun hasNotificationPermission(): Boolean = NotificationManagerCompat.from(this).areNotificationsEnabled()
+
+    private fun notificationPresentation(): NotificationPresentation {
+        val enabled = GatewayPrefs.notificationsEnabled(this)
+        val status = GatewayPrefs.notificationStatus(this)
+        return when {
+            status == NotificationService.STATUS_AUTH_REQUIRED -> NotificationPresentation(
+                "登录已失效", "重新登录或重新配对，才能继续接收提醒。", R.color.status_error,
+                "重新登录", ::showGatewayLogin,
+            )
+            !enabled -> NotificationPresentation(
+                "通知未开启", "要在离开 App 后收到会话提醒，请开启通知。", R.color.status_muted,
+                "开启后台通知", ::enableNotifications,
+            )
+            !hasNotificationPermission() -> NotificationPresentation(
+                "需要通知权限", "系统不允许显示通知。你仍可以正常使用会话。", R.color.status_warning,
+                "打开系统通知设置", ::openNotificationSettings,
+            )
+            GatewayPrefs.cookieHeader(this).isNullOrBlank() -> NotificationPresentation(
+                "等待登录", "登录网关后会连接通知服务。", R.color.status_warning,
+                "打开网关登录", ::showGatewayLogin,
+            )
+            notificationStartFailed -> NotificationPresentation(
+                "通知未启动", "系统暂时无法启动后台服务。请留在 App 内重试。", R.color.status_error,
+                "重试通知连接", ::retryNotifications,
+            )
+            status == NotificationService.STATUS_CONNECTED -> NotificationPresentation(
+                "通知已连接", "会话需要处理或结束时，你会收到提醒。", R.color.status_connected,
+            )
+            status == NotificationService.STATUS_CONNECTING -> NotificationPresentation(
+                "通知连接中", "正在连接网关的通知服务。", R.color.brand,
+            )
+            status == NotificationService.STATUS_RECONNECTING -> NotificationPresentation(
+                "通知重连中", "网络恢复后会自动重连，不影响继续使用已打开的页面。", R.color.status_warning,
+                "立即重试", ::retryNotifications,
+            )
+            status == NotificationService.STATUS_UNSUPPORTED -> NotificationPresentation(
+                "网关不支持通知", "在电脑端更新网关插件，再重试连接。", R.color.status_error,
+                "重试通知连接", ::retryNotifications,
+            )
+            else -> NotificationPresentation(
+                "通知未连接", "后台提醒未连接，可以手动重试。", R.color.status_muted,
+                "重试通知连接", ::retryNotifications,
+            )
+        }
     }
 
     private fun refreshToolbar() {
-        val enabled = GatewayPrefs.notificationsEnabled(this)
-        val status = GatewayPrefs.notificationStatus(this)
-        val presentation = when {
-            !enabled -> Triple(
-                "通知未开启",
-                "打开菜单即可开启后台提醒",
-                R.color.status_muted,
-            )
-            !hasNotificationPermission() -> Triple(
-                "需要通知权限",
-                "允许通知后才能在后台提醒你",
-                R.color.status_warning,
-            )
-            GatewayPrefs.cookieHeader(this).isNullOrBlank() -> Triple(
-                "等待登录",
-                "登录网关后会自动连接通知",
-                R.color.status_warning,
-            )
-            status == NotificationService.STATUS_CONNECTED -> Triple(
-                "通知已连接",
-                "任务进度与完成提醒会实时送达",
-                R.color.status_connected,
-            )
-            status == NotificationService.STATUS_CONNECTING -> Triple(
-                "正在连接…",
-                "正在同步通知服务",
-                R.color.brand,
-            )
-            status == NotificationService.STATUS_RECONNECTING -> Triple(
-                "连接重试中",
-                "网络恢复后会自动重连",
-                R.color.status_warning,
-            )
-            status == NotificationService.STATUS_AUTH_REQUIRED -> Triple(
-                "登录已失效",
-                "打开菜单，重新登录网关",
-                R.color.status_error,
-            )
-            status == NotificationService.STATUS_UNSUPPORTED -> Triple(
-                "网关版本过旧",
-                "升级网关插件后重新连接",
-                R.color.status_error,
-            )
-            else -> Triple(
-                "通知未连接",
-                "打开菜单可重试连接",
-                R.color.status_muted,
-            )
+        val presentation = notificationPresentation()
+        val gateway = serverBaseUrl?.substringAfter("://").orEmpty()
+        statusText.text = getString(R.string.app_name)
+        statusDetail.text = presentation.title
+        statusDot.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, presentation.color))
+        val statusAction = findViewById<View>(R.id.status_action)
+        statusAction.contentDescription = "${statusText.text}，${presentation.title}，打开网关设置"
+        if (settingsPanel.visibility == View.VISIBLE) {
+            val enabled = GatewayPrefs.notificationsEnabled(this)
+            settingsPanel.render(gateway, presentation, enabled)
         }
-        statusText.text = presentation.first
-        val message = lastServiceMessage
-        statusDetail.text = if (message.isNullOrBlank() || message == presentation.first) {
-            presentation.second
-        } else {
-            message
-        }
-        statusDot.backgroundTintList = ColorStateList.valueOf(
-            ContextCompat.getColor(this, presentation.third),
-        )
     }
 
     private fun openServerFromInput() {
-        val raw = serverUrlInput.text?.toString().orEmpty()
-        val typedUri = runCatching { Uri.parse(raw.trim()) }.getOrNull()
-        val typedPath = typedUri?.path
-        if (typedUri?.scheme?.lowercase() in setOf("http", "https") &&
-            (typedPath == "/__gw/pair" || typedPath == "/__gw/login")) {
-            handleScannedText(raw)
-            return
-        }
+        val raw = serverUrlInput.text?.toString().orEmpty().trim()
         val base = GatewayUrl.normalizeBase(raw)
         if (base == null) {
-            Toast.makeText(this, "服务器地址无效。", Toast.LENGTH_SHORT).show()
+            showSetupError(if (raw.isEmpty()) "请输入网关地址或粘贴配对链接。" else "网关地址无效，请检查域名、端口和协议。")
+            serverUrlInput.requestFocus()
             return
         }
-        if (GatewayUrl.isInsecurePublicHttp(base)) {
-            Toast.makeText(this, "公网 HTTP 会明文传输登录 Cookie，建议使用 HTTPS。", Toast.LENGTH_LONG)
-                .show()
-        }
-        hideKeyboard()
-        switchServer(base)
-        showWebPanel()
-        webView.loadUrl("$base/")
+        val path = Uri.parse(raw).path
+        val target = if (path == PAIR_PATH || path == LOGIN_PATH) raw else "$base/"
+        connectToGateway(base, target)
     }
 
     private fun handleScannedText(raw: String) {
         val text = raw.trim()
         val base = GatewayUrl.normalizeBase(text)
-        if (base == null) {
-            Toast.makeText(this, "二维码不是有效的网关地址。", Toast.LENGTH_SHORT).show()
+        if (base == null || Uri.parse(text).scheme?.lowercase() !in setOf("http", "https")) {
+            showScanFallback("这不是网关配对码。请扫描电脑端网关面板中的二维码，或输入地址。")
             return
         }
-        if (GatewayUrl.isInsecurePublicHttp(base)) {
-            Toast.makeText(this, "公网 HTTP 会明文传输登录 Cookie，建议使用 HTTPS。", Toast.LENGTH_LONG)
-                .show()
+        connectToGateway(base, text)
+    }
+
+    private fun connectToGateway(base: String, target: String) {
+        fun connect() {
+            hideKeyboard()
+            pageProblemUrl = null
+            renderWebProblem(null)
+            switchServer(base)
+            enterWorkbenchOnReady = true
+            showWebPanel()
+            webView.loadUrl(target)
         }
-        hideKeyboard()
-        switchServer(base)
-        showWebPanel()
-        webView.loadUrl(text)
+        if (!GatewayUrl.isInsecurePublicHttp(base)) {
+            connect()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("此网关未使用 HTTPS")
+            .setMessage("连接 $base 时，登录凭证可能在网络中被读取。建议返回并使用 HTTPS 地址。")
+            .setNegativeButton("返回", null)
+            .setPositiveButton("仍然连接") { _, _ -> connect() }
+            .show()
     }
 
     private fun hideKeyboard() {
@@ -596,62 +771,144 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showWebPanel() {
+        addresses.stop()
+        workbenchPanel.stop()
+        settingsPanel.visibility = View.GONE
         setupPanel.visibility = View.GONE
+        workbenchPanel.visibility = View.GONE
         webContainer.visibility = View.VISIBLE
+        findViewById<View>(R.id.session_toolbar).visibility = View.GONE
+        findViewById<View>(R.id.session_toolbar_divider).visibility = View.GONE
+        bottomNav.visibility = View.VISIBLE
+        bottomNav.select(GatewayTab.SESSION)
     }
 
-    private fun showSetupPanel() {
-        serverUrlInput.setText(serverBaseUrl.orEmpty())
+    private fun showWorkbench() {
+        if (serverBaseUrl == null) {
+            showSetupPanel()
+            return
+        }
+        addresses.stop()
+        settingsPanel.visibility = View.GONE
+        setupPanel.visibility = View.GONE
+        webContainer.visibility = View.GONE
+        workbenchPanel.visibility = View.VISIBLE
+        bottomNav.visibility = View.VISIBLE
+        bottomNav.select(GatewayTab.WORKBENCH)
+        workbenchPanel.start()
+    }
+
+    private fun selectGatewayTab(tab: GatewayTab) {
+        when (tab) {
+            GatewayTab.WORKBENCH -> showWorkbench()
+            GatewayTab.SESSION -> {
+                enterWorkbenchOnReady = false
+                showWebPanel()
+            }
+            GatewayTab.CONNECTION -> showGatewayPanel(settings = false)
+            GatewayTab.SETTINGS -> showGatewayPanel(settings = true)
+        }
+    }
+
+    private fun openSessionFromWorkbench(sessionId: String) {
+        if (!GatewayUrl.isValidSessionId(sessionId) || serverBaseUrl == null) return
+        pendingSessionId = sessionId
+        pluginOpenAttempts = 0
+        openFallbackAttempted = false
+        enterWorkbenchOnReady = false
+        showWebPanel()
+        attemptOpenPendingSession()
+    }
+
+    private fun showSetupPanel(manual: Boolean = false, preserveInput: Boolean = false) {
+        if (!preserveInput) serverUrlInput.setText(serverBaseUrl.orEmpty())
         setupCancelButton.visibility = if (serverBaseUrl == null) View.GONE else View.VISIBLE
         webContainer.visibility = View.GONE
+        workbenchPanel.stop()
+        workbenchPanel.visibility = View.GONE
+        bottomNav.visibility = View.GONE
+        addresses.stop()
+        settingsPanel.visibility = View.GONE
         setupPanel.visibility = View.VISIBLE
+        showManualForm(manual)
+    }
+
+    private fun showManualForm(visible: Boolean) {
+        findViewById<View>(R.id.manual_form).visibility = if (visible) View.VISIBLE else View.GONE
+        findViewById<Button>(R.id.manual_toggle).run {
+            setText(if (visible) R.string.manual_address_hide else R.string.manual_address_show)
+            ViewCompat.setStateDescription(this, if (visible) "已展开" else "已收起")
+        }
+        showSetupError(null)
+        if (!visible) hideKeyboard()
+    }
+
+    private fun showSetupError(message: String?) {
+        findViewById<TextView>(R.id.setup_error).apply {
+            text = message
+            visibility = if (message == null) View.GONE else View.VISIBLE
+        }
+    }
+
+    private fun showScanFallback(message: String) {
+        showSetupPanel(manual = true)
+        showSetupError(message)
     }
 
     private fun launchScanner() {
-        val options = ScanOptions()
-            .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-            .setBeepEnabled(false)
-            .setOrientationLocked(false)
-            .setPrompt("扫描网关面板的配对二维码")
-        scanLauncher.launch(options)
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            showScanFallback("设备没有可用相机。你仍可以输入地址或粘贴配对链接。")
+        } else if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            openScanner()
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
     }
 
-    private fun showMenu() {
-        val popup = PopupMenu(this, findViewById(R.id.menu_button))
-        val menu = popup.menu
-        val notificationsEnabled = GatewayPrefs.notificationsEnabled(this)
-        if (notificationsEnabled) {
-            menu.add(Menu.NONE, MENU_TOGGLE_NOTIFICATIONS, 0, "关闭后台通知")
-            menu.add(Menu.NONE, MENU_RETRY_NOTIFICATIONS, 1, "重试通知连接")
-        } else {
-            menu.add(Menu.NONE, MENU_TOGGLE_NOTIFICATIONS, 0, "开启后台通知")
-        }
-        menu.add(Menu.NONE, MENU_RELOAD, 2, "刷新网页")
-        menu.add(Menu.NONE, MENU_SCAN, 3, "扫码重新配对")
-        menu.add(Menu.NONE, MENU_CHANGE_SERVER, 4, "更换服务器地址")
-        val more = menu.addSubMenu(Menu.NONE, Menu.NONE, 5, "更多设置")
-        more.add(Menu.NONE, MENU_NOTIFICATION_SETTINGS, 0, "系统通知设置")
-        more.add(Menu.NONE, MENU_BATTERY_OPTIMIZATION, 1, "电池优化设置")
-        more.add(Menu.NONE, MENU_CLEAR_LOGIN, 2, "清除本机登录")
+    private fun openScanner() {
+        scanLauncher.launch(ScanOptions().setCaptureActivity(GatewayScannerActivity::class.java)
+            .setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false).setOrientationLocked(false))
+    }
 
-        popup.setOnMenuItemClickListener { item ->
-            when (item.itemId) {
-                MENU_TOGGLE_NOTIFICATIONS -> if (notificationsEnabled) disableNotifications() else enableNotifications()
-                MENU_RETRY_NOTIFICATIONS -> {
-                    GatewayPrefs.setNotificationStatus(this, NotificationService.STATUS_CONNECTING)
-                    ensureNotificationService(force = true)
-                    refreshToolbar()
-                }
-                MENU_RELOAD -> webView.reload()
-                MENU_SCAN -> launchScanner()
-                MENU_CHANGE_SERVER -> showSetupPanel()
-                MENU_NOTIFICATION_SETTINGS -> openNotificationSettings()
-                MENU_BATTERY_OPTIMIZATION -> openBatteryOptimizationSettings()
-                MENU_CLEAR_LOGIN -> confirmClearLocalLogin()
-            }
-            true
+    private fun showGatewayPanel(settings: Boolean) {
+        val base = serverBaseUrl ?: return
+        enterWorkbenchOnReady = false
+        workbenchPanel.stop()
+        webContainer.visibility = View.GONE
+        setupPanel.visibility = View.GONE
+        workbenchPanel.visibility = View.GONE
+        settingsPanel.visibility = View.VISIBLE
+        bottomNav.visibility = View.VISIBLE
+        bottomNav.select(if (settings) GatewayTab.SETTINGS else GatewayTab.CONNECTION)
+        settingsPanel.onMeasureAgain = { addresses.refresh(base) }
+        settingsPanel.onPick = { target ->
+            if (target == base) showWorkbench()
+            else addresses.pick(target) { connectToGateway(target, "$target/") }
         }
-        popup.show()
+        settingsPanel.bindActions(
+            close = ::showWorkbench,
+            refresh = {
+                showWebPanel()
+                if (pageProblem != null) recoverWebPage() else webView.reload()
+            },
+            edit = { showSetupPanel(manual = true) },
+            scan = ::launchScanner,
+            login = ::showGatewayLogin,
+            disable = ::disableNotifications,
+            system = ::openNotificationSettings,
+            battery = ::openBatteryOptimizationSettings,
+            clearLogin = ::confirmClearLocalLogin,
+        )
+        settingsPanel.showSection(settings)
+        addresses.refresh(base)
+        refreshToolbar()
+    }
+
+    private fun showGatewayLogin() {
+        val base = serverBaseUrl ?: return
+        enterWorkbenchOnReady = false
+        showWebPanel()
+        webView.loadUrl("$base$LOGIN_PATH")
     }
 
     private fun openNotificationSettings() {
@@ -681,17 +938,21 @@ class MainActivity : AppCompatActivity() {
     private fun confirmClearLocalLogin() {
         AlertDialog.Builder(this)
             .setTitle("清除本机登录？")
-            .setMessage("会清除 App 内的网关 Cookie，并停止后台通知。设备凭证如需撤销，请在网关的「安全与设置」中操作。")
+            .setMessage("会退出此 App 内的所有网关登录，并关闭后台通知。此操作不会撤销电脑端的设备凭证。")
             .setPositiveButton("清除") { _, _ ->
+                addresses.clear()
                 disableNotifications()
                 GatewayPrefs.saveCookie(this, null)
                 GatewayPrefs.setLastSeq(this, -1L)
-                CookieManager.getInstance().removeAllCookies(null)
-                CookieManager.getInstance().flush()
+                val cookies = CookieManager.getInstance()
                 pendingSessionId = null
-                webView.clearHistory()
-                refreshToolbar()
-                serverBaseUrl?.let { webView.loadUrl("$it/") }
+                webView.stopLoading()
+                cookies.removeAllCookies {
+                    if (isDestroyed) return@removeAllCookies
+                    cookies.flush()
+                    webView.clearHistory()
+                    showGatewayLogin()
+                }
             }
             .setNegativeButton("取消", null)
             .show()
@@ -704,4 +965,6 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "没有可以打开该链接的应用。", Toast.LENGTH_SHORT).show()
         }
     }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }

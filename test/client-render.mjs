@@ -100,7 +100,7 @@ function makeReact(withPanelCapture) {
       if (init && typeof init === 'object' && init.kind === 'loading') value = { kind: 'ready', data: DATA, refreshing: false };
       else if (init && typeof init === 'object' && init.phase === 'loading') value = { phase: 'ready', data: ACTIVITY, error: '' };
       else if (init === 'loading') value = { kind: 'ready', data: DATA, refreshing: false };
-      else if (init === 'qr') value = pass.tab;
+      else if (['qr', 'tasks', 'settings', 'remotes'].includes(init)) value = pass.tab;
       else if (Array.isArray(init)) value = DEVICES;
       else if (init === null) { nullSeen += 1; if (nullSeen === 2) value = KEY_SUMMARY; }
       else if (init && typeof init === 'object') value = new Proxy({}, { get: () => true });
@@ -170,7 +170,7 @@ const expectations = {
   qr: ['公网远程', '局域网', '一次性配对 (90s)', '复制一次性配对链接', '/__gw/pair?t=pairTok123'],
   remotes: ['管理用于外网访问的域名', '我的'],
   tasks: [
-    '任务概览 · 2', '任务概览', '需要你', '已结束', '进行中',
+    '工作台 · 2', '需要你', '已结束', '进行中', '1 项需要你处理',
     '等待你：审批', '等待审批的会话', '第 2 轮 · 第 3 步 · 工具 bash',
     '运行中', '正在运行的会话', '已完成', '已完成的会话',
     '最近回复', '已经定位到问题，正在等你确认。', '已修复通知标题，任务概览会显示最近回复。',
@@ -188,7 +188,7 @@ const expectations = {
 
 for (const tab of Object.keys(expectations)) {
   try {
-    pass = { mode: 'panel', tab, entryOpen: false, force: tab === 'qr' ? { 7: 'pairTok123', 8: Date.now() + 60000, 9: 90 } : {} };
+    pass = { mode: 'panel', tab, entryOpen: false, force: tab === 'qr' ? { 7: 'pairTok123', 10: Date.now() + 60000, 11: 90 } : {} };
     hookIndex = 0;
     nullSeen = 0;
     const tree = PanelType({ onClose: () => {} });

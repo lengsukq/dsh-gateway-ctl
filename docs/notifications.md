@@ -68,7 +68,12 @@ pendingKinds, turn, step, tool, startedAt, updatedAt, outcome, finishedAt
 cd apps/android
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 # APK: apps/android/app/build/outputs/apk/debug/app-debug.apk
+
+./gradlew :app:assembleRelease
+# APK: apps/android/app/build/outputs/apk/release/app-release.apk
 ```
+
+Release 构建读取未入库的 `apps/android/keystore.properties`（`storeFile`、`storePassword`、`keyAlias`、`keyPassword`）；仓库不保存私钥和口令。缺少该文件时 Debug 仍可构建，但 Release 不会自动签名。
 
 使用：
 

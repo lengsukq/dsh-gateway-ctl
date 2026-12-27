@@ -88,7 +88,7 @@ Release 构建读取未入库的 `apps/android/keystore.properties`（`storeFile
 - 前台服务在用户手动开启后运行；设备重启、强制停止或系统/厂商清理后不会自动恢复，重新打开 App 或点「重试通知连接」后会从保存的游标补收。
 - 收到 401/403 会停止服务并在 App 内提示重新登录；404 表示网关插件过旧。`resync` 会重新取 snapshot。
 - 通知锁屏文案只显示通用提醒；解锁后才显示会话标题和状态。正文不包含会话内容。
-- 以 `http://` 访问公网网关会被拒绝；明文 HTTP 只允许 localhost、局域网、CGNAT/Overlay 等私网地址。跨站链接交给系统浏览器。
+- `http://` 与 `https://` 网关地址都支持；公网 HTTP 会明文传输登录 Cookie，App 会给出非阻断提示并推荐 HTTPS。跨站链接交给系统浏览器。
 - `POST_NOTIFICATIONS` 被拒绝时 WebView 仍可使用，只是系统通知不可见；可以在系统通知设置里补授权后重试。
 
 ## 深链与会话 UI

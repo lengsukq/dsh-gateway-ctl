@@ -55,10 +55,15 @@ object GatewayUrl {
         }
     }
 
-    fun allowsCleartext(raw: String): Boolean {
+    /**
+     * Public plain-HTTP gateways are supported. The setup screen uses this only
+     * to show a non-blocking warning because the gateway cookie crosses the
+     * network unencrypted.
+     */
+    fun isInsecurePublicHttp(raw: String): Boolean {
         val base = normalizeBase(raw) ?: return false
-        if (base.startsWith("https://")) return true
-        return isPrivateHost(hostOf(base) ?: return false)
+        if (!base.startsWith("http://")) return false
+        return !isPrivateHost(hostOf(base) ?: return true)
     }
 
     /**

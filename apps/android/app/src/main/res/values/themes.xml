@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.DshGateway" parent="Theme.AppCompat.DayNight.NoActionBar">
-        <item name="colorPrimary">#0284C7</item>
-        <item name="colorPrimaryDark">#0369A1</item>
-        <item name="colorAccent">#0284C7</item>
-        <item name="android:windowLightStatusBar">false</item>
+        <item name="colorPrimary">@color/brand</item>
+        <item name="colorPrimaryDark">@color/brand_fill</item>
+        <item name="colorAccent">@color/brand</item>
+        <item name="android:windowBackground">@drawable/bg_page</item>
     </style>
 </resources>

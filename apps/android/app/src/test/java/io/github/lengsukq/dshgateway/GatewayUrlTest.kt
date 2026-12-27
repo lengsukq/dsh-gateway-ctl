@@ -27,14 +27,15 @@ class GatewayUrlTest {
     }
 
     @Test
-    fun cleartextIsOnlyAllowedForPrivateHosts() {
-        assertTrue(GatewayUrl.allowsCleartext("http://127.0.0.1:3081"))
-        assertTrue(GatewayUrl.allowsCleartext("http://192.168.1.5:3081"))
-        assertTrue(GatewayUrl.allowsCleartext("http://10.0.111.2:3081"))
-        assertTrue(GatewayUrl.allowsCleartext("http://localhost:3081"))
-        assertTrue(GatewayUrl.allowsCleartext("https://dsh.example.com"))
-        assertFalse(GatewayUrl.allowsCleartext("http://dsh.example.com"))
-        assertFalse(GatewayUrl.allowsCleartext("http://8.8.8.8"))
+    fun publicHttpIsSupportedAndOnlyPublicHttpIsFlagged() {
+        assertEquals("http://dsh.example.com", GatewayUrl.normalizeBase("http://dsh.example.com"))
+        assertTrue(GatewayUrl.isInsecurePublicHttp("http://dsh.example.com"))
+        assertTrue(GatewayUrl.isInsecurePublicHttp("http://8.8.8.8"))
+        assertFalse(GatewayUrl.isInsecurePublicHttp("http://127.0.0.1:3081"))
+        assertFalse(GatewayUrl.isInsecurePublicHttp("http://192.168.1.5:3081"))
+        assertFalse(GatewayUrl.isInsecurePublicHttp("http://10.0.111.2:3081"))
+        assertFalse(GatewayUrl.isInsecurePublicHttp("http://localhost:3081"))
+        assertFalse(GatewayUrl.isInsecurePublicHttp("https://dsh.example.com"))
     }
 
     @Test

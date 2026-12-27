@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
@@ -29,6 +30,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -58,6 +60,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var setupPanel: ScrollView
     private lateinit var webView: WebView
     private lateinit var statusText: TextView
+    private lateinit var statusDetail: TextView
+    private lateinit var statusDot: View
     private lateinit var serverUrlInput: EditText
     private lateinit var setupCancelButton: Button
     private lateinit var pageProgress: ProgressBar
@@ -195,6 +199,8 @@ class MainActivity : AppCompatActivity() {
         setupPanel = findViewById(R.id.setup_panel)
         webView = findViewById(R.id.web_view)
         statusText = findViewById(R.id.status_text)
+        statusDetail = findViewById(R.id.status_detail)
+        statusDot = findViewById(R.id.status_dot)
         serverUrlInput = findViewById(R.id.server_url_input)
         setupCancelButton = findViewById(R.id.setup_cancel_button)
         pageProgress = findViewById(R.id.page_progress)
@@ -218,7 +224,7 @@ class MainActivity : AppCompatActivity() {
         setupCancelButton.setOnClickListener { showWebPanel() }
         findViewById<Button>(R.id.open_login_button).setOnClickListener { openServerFromInput() }
         findViewById<Button>(R.id.scan_button).setOnClickListener { launchScanner() }
-        findViewById<Button>(R.id.menu_button).setOnClickListener { showMenu() }
+        findViewById<ImageButton>(R.id.menu_button).setOnClickListener { showMenu() }
         serverUrlInput.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO) {
                 openServerFromInput()
@@ -456,24 +462,63 @@ class MainActivity : AppCompatActivity() {
     private fun refreshToolbar() {
         val enabled = GatewayPrefs.notificationsEnabled(this)
         val status = GatewayPrefs.notificationStatus(this)
-        statusText.text = when {
-            !enabled -> "通知已关闭"
-            !hasNotificationPermission() -> "通知权限未开启"
-            GatewayPrefs.cookieHeader(this).isNullOrBlank() -> "等待登录网关"
-            else -> {
-                val label = when (status) {
-                    NotificationService.STATUS_CONNECTED -> "通知已连接"
-                    NotificationService.STATUS_CONNECTING -> "通知连接中…"
-                    NotificationService.STATUS_RECONNECTING -> "通知重连中…"
-                    NotificationService.STATUS_AUTH_REQUIRED -> "登录已失效，请重新登录"
-                    NotificationService.STATUS_UNSUPPORTED -> "网关不支持通知，请升级"
-                    NotificationService.STATUS_DISABLED -> "通知已关闭"
-                    else -> "通知未连接"
-                }
-                val message = lastServiceMessage
-                if (message.isNullOrBlank() || message == label) label else "$label · $message"
-            }
+        val presentation = when {
+            !enabled -> Triple(
+                "通知未开启",
+                "打开菜单即可开启后台提醒",
+                R.color.status_muted,
+            )
+            !hasNotificationPermission() -> Triple(
+                "需要通知权限",
+                "允许通知后才能在后台提醒你",
+                R.color.status_warning,
+            )
+            GatewayPrefs.cookieHeader(this).isNullOrBlank() -> Triple(
+                "等待登录",
+                "登录网关后会自动连接通知",
+                R.color.status_warning,
+            )
+            status == NotificationService.STATUS_CONNECTED -> Triple(
+                "通知已连接",
+                "任务进度与完成提醒会实时送达",
+                R.color.status_connected,
+            )
+            status == NotificationService.STATUS_CONNECTING -> Triple(
+                "正在连接…",
+                "正在同步通知服务",
+                R.color.brand,
+            )
+            status == NotificationService.STATUS_RECONNECTING -> Triple(
+                "连接重试中",
+                "网络恢复后会自动重连",
+                R.color.status_warning,
+            )
+            status == NotificationService.STATUS_AUTH_REQUIRED -> Triple(
+                "登录已失效",
+                "打开菜单，重新登录网关",
+                R.color.status_error,
+            )
+            status == NotificationService.STATUS_UNSUPPORTED -> Triple(
+                "网关版本过旧",
+                "升级网关插件后重新连接",
+                R.color.status_error,
+            )
+            else -> Triple(
+                "通知未连接",
+                "打开菜单可重试连接",
+                R.color.status_muted,
+            )
         }
+        statusText.text = presentation.first
+        val message = lastServiceMessage
+        statusDetail.text = if (message.isNullOrBlank() || message == presentation.first) {
+            presentation.second
+        } else {
+            message
+        }
+        statusDot.backgroundTintList = ColorStateList.valueOf(
+            ContextCompat.getColor(this, presentation.third),
+        )
     }
 
     private fun openServerFromInput() {
@@ -490,9 +535,9 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "服务器地址无效。", Toast.LENGTH_SHORT).show()
             return
         }
-        if (!GatewayUrl.allowsCleartext(base)) {
-            Toast.makeText(this, "公网地址必须使用 HTTPS。", Toast.LENGTH_LONG).show()
-            return
+        if (GatewayUrl.isInsecurePublicHttp(base)) {
+            Toast.makeText(this, "公网 HTTP 会明文传输登录 Cookie，建议使用 HTTPS。", Toast.LENGTH_LONG)
+                .show()
         }
         switchServer(base)
         showWebPanel()
@@ -506,9 +551,9 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "二维码不是有效的网关地址。", Toast.LENGTH_SHORT).show()
             return
         }
-        if (!GatewayUrl.allowsCleartext(text)) {
-            Toast.makeText(this, "公网地址必须使用 HTTPS。", Toast.LENGTH_LONG).show()
-            return
+        if (GatewayUrl.isInsecurePublicHttp(base)) {
+            Toast.makeText(this, "公网 HTTP 会明文传输登录 Cookie，建议使用 HTTPS。", Toast.LENGTH_LONG)
+                .show()
         }
         switchServer(base)
         showWebPanel()

@@ -149,7 +149,7 @@ DSH 启动完成（Web 服务就绪）后，插件探测 `127.0.0.1:3081`：
 - 用户主动停止、插件刚启动时的基线、子代理会话不会发通知；同一段等待只提醒一次。详见 [docs/notifications.md](docs/notifications.md)。
 - 事件由网关保存（最多 500 条 / 7 天）；`GET /__gw/notify/stream?after=<seq>` 用现有网页/设备 Cookie 鉴权并支持断线续传。
 - 原生 Android App 在 `apps/android/`。Debug 构建：`cd apps/android && ./gradlew :app:testDebugUnitTest :app:assembleDebug`。本地 Release 构建：`./gradlew :app:assembleRelease`（产物 `apps/android/app/build/outputs/apk/release/app-release.apk`）。Release 签名使用未入库的 `apps/android/keystore.properties`，仓库不保存任何签名私钥。
-- 首次使用在 App 里填网关地址或扫描现有配对二维码，登录后在菜单里选「开启后台通知」并允许系统通知权限。App 通过 `specialUse` 前台服务保持 SSE；点击通知会打开对应会话。
+- 首次使用在 App 里填网关地址或扫描现有配对二维码，登录后在菜单里选「开启后台通知」并允许系统通知权限。网关地址支持 HTTP 与 HTTPS；公网 HTTP 会在连接时弹出非阻断的明文传输提示。App 通过 `specialUse` 前台服务保持 SSE；点击通知会打开对应会话。
 - 通知权限、登录 Cookie、服务状态都可在 App 菜单中管理。网关侧撤销设备或会话后，已有通知流也会被断开。
 
 ## 安全模型
@@ -216,7 +216,7 @@ cd apps/android
 ./gradlew :app:assembleRelease
 ```
 
-JVM 测试覆盖 URL/私网约束、网关 Cookie 过滤、事件解析和重连退避。Debug 用 debug 签名，Release 使用 `keystore.properties` 指定的专用私钥签名；签名材料不入库，构建本身不触发任何发布流程。
+JVM 测试覆盖 URL 规范化与公网 HTTP 提示、网关 Cookie 过滤、事件解析和重连退避。Debug 用 debug 签名，Release 使用 `keystore.properties` 指定的专用私钥签名；签名材料不入库，构建本身不触发任何发布流程。
 
 线上快速验收：
 

@@ -217,6 +217,19 @@ test('visible assistant reply is folded into the task and the completion notific
   assert.equal(tracker.tasks()[0].lastReply, null, 'a new turn starts without the previous reply');
 });
 
+test('a needs_input notification keeps the current visible reply as context', () => {
+  const { tracker, at } = makeTracker();
+  tracker.observeState('wait', { running: true, pendingInput: [] }, at(100));
+  tracker.applySessionEvent('wait', event('turn/start', { turn: 1 }), at(110));
+  tracker.applySessionEvent('wait', event('assistant/message', {
+    message: { content: [{ type: 'text', text: '我会先读取配置，再请你确认是否执行。' }] },
+  }), at(120));
+  tracker.observeState('wait', { running: true, pendingInput: ['approval'] }, at(130));
+  const notification = tracker.takeNotifications()[0];
+  assert.equal(notification.kind, 'needs_input');
+  assert.equal(notification.lastReply, '我会先读取配置，再请你确认是否执行。');
+});
+
 test('pending kinds are normalized and unknown kinds are ignored', () => {
   assert.deepEqual(normalizePendingInput(['question', 'approval', 'approval', 'bogus']), ['approval', 'question']);
   assert.deepEqual(normalizePendingInput('approval'), []);

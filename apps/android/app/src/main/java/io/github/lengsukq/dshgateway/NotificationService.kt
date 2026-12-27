@@ -8,6 +8,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -17,6 +19,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.createBitmap
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.OkHttpClient
@@ -353,6 +356,8 @@ class NotificationService : Service() {
     private fun buildForegroundNotification(text: String): Notification {
         return NotificationCompat.Builder(this, CHANNEL_SERVICE)
             .setSmallIcon(R.drawable.ic_stat_dsh)
+            .setLargeIcon(whaleLargeIcon())
+            .setColor(ContextCompat.getColor(this, R.color.brand))
             .setContentTitle("DSH 网关通知")
             .setContentText(text)
             .setOngoing(true)
@@ -365,6 +370,7 @@ class NotificationService : Service() {
     }
 
     private fun postEventNotification(event: NotificationEvent) {
+        val contentIntent = activityIntent(event.sessionId, event.seq.toInt())
         val publicVersion = NotificationCompat.Builder(this, event.channelId)
             .setSmallIcon(R.drawable.ic_stat_dsh)
             .setContentTitle("DSH 有新的会话提醒")
@@ -372,9 +378,16 @@ class NotificationService : Service() {
             .build()
         val notification = NotificationCompat.Builder(this, event.channelId)
             .setSmallIcon(R.drawable.ic_stat_dsh)
+            .setLargeIcon(whaleLargeIcon())
+            .setColor(ContextCompat.getColor(this, R.color.brand))
             .setContentTitle(event.notificationTitle)
             .setContentText(event.notificationBody)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(event.notificationBody))
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .bigText(event.detailText),
+            )
+            .setWhen(event.createdAtMillis ?: System.currentTimeMillis())
+            .addAction(0, event.actionLabel, contentIntent)
             .setPriority(
                 if (event.isNeedsInput) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT,
             )
@@ -384,7 +397,7 @@ class NotificationService : Service() {
             .setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion)
-            .setContentIntent(activityIntent(event.sessionId, event.seq.toInt()))
+            .setContentIntent(contentIntent)
             .build()
         try {
             NotificationManagerCompat.from(this)
@@ -392,6 +405,15 @@ class NotificationService : Service() {
         } catch (error: SecurityException) {
             Log.w(TAG, "notification could not be shown", error)
         }
+    }
+
+    private fun whaleLargeIcon(): Bitmap? {
+        val drawable = ContextCompat.getDrawable(this, R.drawable.ic_launcher) ?: return null
+        val size = (64 * resources.displayMetrics.density).toInt().coerceAtLeast(128)
+        val bitmap = createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        drawable.setBounds(0, 0, size, size)
+        drawable.draw(Canvas(bitmap))
+        return bitmap
     }
 
     private fun activityIntent(sessionId: String?, requestCode: Int): PendingIntent {

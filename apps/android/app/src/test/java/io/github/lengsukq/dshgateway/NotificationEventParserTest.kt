@@ -12,7 +12,8 @@ class NotificationEventParserTest {
             """
             {"seq":12,"eventId":"evt-1","kind":"needs_input","pendingKinds":["approval","question"],
              "sessionId":"sess-1","sessionTitle":"Build feature","workspace":"project",
-             "summary":"等待你批准操作","createdAt":"2026-12-27T09:30:00.000Z"}
+             "summary":"等待你批准操作","createdAt":"2026-12-27T09:30:00.000Z",
+             "lastReply":"请确认是否执行这条命令。"}
             """.trimIndent(),
         )
         requireNotNull(event)
@@ -22,6 +23,8 @@ class NotificationEventParserTest {
         assertEquals(NotificationService.CHANNEL_NEEDS_ACTION, event.channelId)
         assertEquals("需要你处理 · Build feature", event.notificationTitle)
         assertTrue(event.notificationBody.contains("等待你批准操作"))
+        assertTrue(event.detailText.contains("最近回复：请确认是否执行这条命令。"))
+        assertEquals("打开并处理", event.actionLabel)
         assertEquals("project", event.workspace)
     }
 
@@ -41,7 +44,8 @@ class NotificationEventParserTest {
         assertEquals(NotificationService.CHANNEL_SESSION_DONE, event.channelId)
         assertEquals("会话已完成 · Review", event.notificationTitle)
         assertTrue(event.notificationBody.contains("已修复 3 个问题"))
-        assertTrue(event.notificationBody.endsWith("点击打开会话"))
+        assertTrue(event.detailText.contains("最近回复：已修复 3 个问题"))
+        assertEquals("查看会话", event.actionLabel)
     }
 
     @Test

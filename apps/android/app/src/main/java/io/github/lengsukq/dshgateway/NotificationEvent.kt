@@ -36,8 +36,34 @@ data class NotificationEvent(
     val notificationBody: String
         get() {
             val reply = lastReply?.trim().orEmpty()
-            if (isSessionFinished && reply.isNotEmpty()) return "$reply · 点击打开会话"
-            return "${summary.trim().ifEmpty { if (isNeedsInput) "请打开 DSH 处理" else "点击查看会话" }} · 点击打开会话"
+            if (isSessionFinished && reply.isNotEmpty()) return reply
+            return summary.trim().ifEmpty { if (isNeedsInput) "请打开 DSH 处理" else "点击查看会话" }
+        }
+
+    val detailText: String
+        get() {
+            val lines = mutableListOf<String>()
+            if (isNeedsInput || outcome != "completed") {
+                summary.trim().takeIf { it.isNotEmpty() }?.let(lines::add)
+            }
+            val reply = lastReply?.trim().orEmpty()
+            if (reply.isNotEmpty()) {
+                lines += "最近回复：$reply"
+            } else if (isSessionFinished) {
+                lines += "这一轮没有文字回复。"
+            }
+            workspace?.trim()?.takeIf { it.isNotEmpty() }?.let { lines += "工作区：$it" }
+            return lines.joinToString("\n").ifEmpty { notificationBody }
+        }
+
+    val actionLabel: String
+        get() = if (isNeedsInput) "打开并处理" else "查看会话"
+
+    val createdAtMillis: Long?
+        get() = try {
+            java.time.Instant.parse(createdAt).toEpochMilli()
+        } catch (_: Exception) {
+            null
         }
 }
 

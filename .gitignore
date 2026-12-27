@@ -6,4 +6,5 @@ apps/android/.kotlin/
 apps/android/local.properties
 apps/android/**/build/
 apps/android/keystore.properties
+apps/android/RELEASE-SIGNING.local.md
 apps/android/dist/

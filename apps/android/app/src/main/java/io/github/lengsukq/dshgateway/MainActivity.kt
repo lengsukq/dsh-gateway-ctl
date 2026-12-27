@@ -18,8 +18,10 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
+import android.view.Menu
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -40,6 +42,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.PopupMenu
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -53,6 +56,14 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "DshGatewayMain"
         private const val STATE_PENDING_SESSION = "pending_session_id"
+        private const val MENU_TOGGLE_NOTIFICATIONS = 1
+        private const val MENU_RETRY_NOTIFICATIONS = 2
+        private const val MENU_RELOAD = 3
+        private const val MENU_SCAN = 4
+        private const val MENU_CHANGE_SERVER = 5
+        private const val MENU_NOTIFICATION_SETTINGS = 6
+        private const val MENU_BATTERY_OPTIMIZATION = 7
+        private const val MENU_CLEAR_LOGIN = 8
     }
 
     private lateinit var rootView: View
@@ -539,6 +550,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "公网 HTTP 会明文传输登录 Cookie，建议使用 HTTPS。", Toast.LENGTH_LONG)
                 .show()
         }
+        hideKeyboard()
         switchServer(base)
         showWebPanel()
         webView.loadUrl("$base/")
@@ -555,9 +567,17 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "公网 HTTP 会明文传输登录 Cookie，建议使用 HTTPS。", Toast.LENGTH_LONG)
                 .show()
         }
+        hideKeyboard()
         switchServer(base)
         showWebPanel()
         webView.loadUrl(text)
+    }
+
+    private fun hideKeyboard() {
+        getSystemService(InputMethodManager::class.java)
+            ?.hideSoftInputFromWindow(serverUrlInput.windowToken, 0)
+        serverUrlInput.clearFocus()
+        rootView.requestFocus()
     }
 
     private fun switchServer(base: String) {
@@ -597,30 +617,41 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showMenu() {
-        data class Action(val label: String, val run: () -> Unit)
-        val actions = mutableListOf<Action>()
-        if (GatewayPrefs.notificationsEnabled(this)) {
-            actions.add(Action("关闭后台通知") { disableNotifications() })
-            actions += Action("重试通知连接") {
-                GatewayPrefs.setNotificationStatus(this, NotificationService.STATUS_CONNECTING)
-                ensureNotificationService(force = true)
-                refreshToolbar()
-            }
+        val popup = PopupMenu(this, findViewById(R.id.menu_button))
+        val menu = popup.menu
+        val notificationsEnabled = GatewayPrefs.notificationsEnabled(this)
+        if (notificationsEnabled) {
+            menu.add(Menu.NONE, MENU_TOGGLE_NOTIFICATIONS, 0, "关闭后台通知")
+            menu.add(Menu.NONE, MENU_RETRY_NOTIFICATIONS, 1, "重试通知连接")
         } else {
-            actions.add(Action("开启后台通知") { enableNotifications() })
+            menu.add(Menu.NONE, MENU_TOGGLE_NOTIFICATIONS, 0, "开启后台通知")
         }
-        actions += Action("刷新网页") { webView.reload() }
-        actions += Action("扫码重新配对") { launchScanner() }
-        actions += Action("更换服务器地址") { showSetupPanel() }
-        actions += Action("系统通知设置") { openNotificationSettings() }
-        actions += Action("电池优化设置") { openBatteryOptimizationSettings() }
-        actions += Action("清除本机登录") { confirmClearLocalLogin() }
+        menu.add(Menu.NONE, MENU_RELOAD, 2, "刷新网页")
+        menu.add(Menu.NONE, MENU_SCAN, 3, "扫码重新配对")
+        menu.add(Menu.NONE, MENU_CHANGE_SERVER, 4, "更换服务器地址")
+        val more = menu.addSubMenu(Menu.NONE, Menu.NONE, 5, "更多设置")
+        more.add(Menu.NONE, MENU_NOTIFICATION_SETTINGS, 0, "系统通知设置")
+        more.add(Menu.NONE, MENU_BATTERY_OPTIMIZATION, 1, "电池优化设置")
+        more.add(Menu.NONE, MENU_CLEAR_LOGIN, 2, "清除本机登录")
 
-        AlertDialog.Builder(this)
-            .setTitle("DSH 网关")
-            .setItems(actions.map { it.label }.toTypedArray()) { _, index -> actions[index].run() }
-            .setNegativeButton("取消", null)
-            .show()
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                MENU_TOGGLE_NOTIFICATIONS -> if (notificationsEnabled) disableNotifications() else enableNotifications()
+                MENU_RETRY_NOTIFICATIONS -> {
+                    GatewayPrefs.setNotificationStatus(this, NotificationService.STATUS_CONNECTING)
+                    ensureNotificationService(force = true)
+                    refreshToolbar()
+                }
+                MENU_RELOAD -> webView.reload()
+                MENU_SCAN -> launchScanner()
+                MENU_CHANGE_SERVER -> showSetupPanel()
+                MENU_NOTIFICATION_SETTINGS -> openNotificationSettings()
+                MENU_BATTERY_OPTIMIZATION -> openBatteryOptimizationSettings()
+                MENU_CLEAR_LOGIN -> confirmClearLocalLogin()
+            }
+            true
+        }
+        popup.show()
     }
 
     private fun openNotificationSettings() {

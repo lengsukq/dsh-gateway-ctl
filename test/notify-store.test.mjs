@@ -85,6 +85,7 @@ test('normalization strips unknown fields and invalid values', () => {
     pendingKinds: ['approval', 'bogus', 'approval'],
   }), Date.now());
   assert.equal(valid.extra, undefined);
+  assert.equal(valid.lastReply, undefined, 'empty lastReply must not be persisted');
   assert.equal(valid.summary.length, 500);
   assert.deepEqual(valid.pendingKinds, ['approval']);
 
@@ -93,9 +94,16 @@ test('normalization strips unknown fields and invalid values', () => {
 
   const finished = normalizeNotificationEvent(notification('f', {
     kind: 'session_finished', outcome: 'completed', pendingKinds: undefined, summary: '会话已完成',
+    lastReply: '完成：已修复标题。',
   }), Date.now());
   assert.equal(finished.outcome, 'completed');
+  assert.equal(finished.lastReply, '完成：已修复标题。');
   assert.equal(finished.pendingKinds, undefined);
+
+  const longReply = normalizeNotificationEvent(notification('r', {
+    kind: 'session_finished', outcome: 'completed', lastReply: 'x'.repeat(500),
+  }), Date.now());
+  assert.equal(longReply.lastReply.length, 320);
 
   const invalidOutcome = normalizeNotificationEvent(notification('i', {
     kind: 'session_finished', outcome: 'nonsense',

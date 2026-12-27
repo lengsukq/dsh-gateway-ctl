@@ -24,7 +24,8 @@ Web UI（DSH Web 里的「任务」Tab）和 Android App 读取的是同一份�
 
 ```text
 sessionId, title, workspace, state(running|needs_input|completed|failed|stopped),
-pendingKinds, turn, step, tool, startedAt, updatedAt, outcome, finishedAt
+pendingKinds, turn, step, tool, startedAt, updatedAt, outcome, finishedAt,
+lastReply  # 最近一条可见 assistant 文本，最多 320 字；没有时为 null
 ```
 
 通知事件：
@@ -43,7 +44,7 @@ pendingKinds, turn, step, tool, startedAt, updatedAt, outcome, finishedAt
 }
 ```
 
-`session_finished` 带 `outcome` 而没有 `pendingKinds`。不包含 Prompt、工具参数、工具输出或模型文本。
+`session_finished` 带 `outcome` 和本轮最后一条可见回复 `lastReply`（最多 320 字），没有 `pendingKinds`。`lastReply` 只来自 assistant 的 `text` 块，不包含 reasoning、Prompt、工具参数或工具输出。
 
 ## 网关接口
 
@@ -87,9 +88,11 @@ Release 构建读取未入库的 `apps/android/keystore.properties`（`storeFile
 - 通知连接使用 Android `specialUse` 前台服务 + OkHttp SSE，不依赖 WebView 的页面定时器，也不使用 FCM。持续通知会显示在系统通知栏。
 - 前台服务在用户手动开启后运行；设备重启、强制停止或系统/厂商清理后不会自动恢复，重新打开 App 或点「重试通知连接」后会从保存的游标补收。
 - 收到 401/403 会停止服务并在 App 内提示重新登录；404 表示网关插件过旧。`resync` 会重新取 snapshot。
-- 通知锁屏文案只显示通用提醒；解锁后才显示会话标题和状态。正文不包含会话内容。
+- 通知锁屏文案只显示通用提醒；解锁后才显示会话标题、状态和 `lastReply` 回复摘要。没有回复摘要时，正文仍使用状态摘要。
 - `http://` 与 `https://` 网关地址都支持；公网 HTTP 会明文传输登录 Cookie，App 会给出非阻断提示并推荐 HTTPS。跨站链接交给系统浏览器。
 - `POST_NOTIFICATIONS` 被拒绝时 WebView 仍可使用，只是系统通知不可见；可以在系统通知设置里补授权后重试。
+
+鲸鱼娘品牌图源文件在 `apps/android/design/whale-girl.svg`；APK 图标、连接页、DSH Web 网关入口/任务概览和网关口令登录页共用这一形象（Android 图标是它的 VectorDrawable 版本）。
 
 ## 深链与会话 UI
 

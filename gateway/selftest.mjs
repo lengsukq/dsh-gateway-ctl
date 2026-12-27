@@ -319,7 +319,8 @@ try {
     sessionId: 's-demo', title: '演示会话', workspace: 'project', state: 'needs_input',
     pendingKinds: ['question'], turn: 2, step: 1, tool: 'bash',
     startedAt: new Date(Date.now() - 2000).toISOString(), updatedAt: new Date().toISOString(),
-    outcome: null, finishedAt: null, ignored: 'must-not-reach-clients',
+    outcome: null, finishedAt: null, lastReply: '已修复通知标题。',
+    ignored: 'must-not-reach-clients',
   };
   const sampleEvents = [
     {
@@ -331,6 +332,7 @@ try {
       eventId: 'evt-2', kind: 'session_finished', outcome: 'completed',
       sessionId: 's-other', sessionTitle: '另一个会话',
       summary: '会话已完成', createdAt: new Date().toISOString(),
+      lastReply: '验证已通过，并补充了回归测试。',
     },
   ];
   const published = await call(port, 'POST', '/__gw/notify/publish', {
@@ -347,8 +349,8 @@ try {
 
   const snapshot = await call(port, 'GET', '/__gw/notify/snapshot', { cookie: sessionCookie });
   const snapshotBody = JSON.parse(snapshot.text);
-  check('任务快照可按 Cookie 读取且字段被收紧', snapshot.status === 200 && snapshotBody.tasks.length === 1 && snapshotBody.tasks[0].sessionId === 's-demo' && snapshotBody.tasks[0].ignored === undefined, snapshot.text.slice(0, 300));
-  check('通知快照带 seq 与最近事件', snapshotBody.latestSeq === 2 && snapshotBody.events.length === 2 && snapshotBody.events[0].eventId === 'evt-2', snapshot.text.slice(0, 300));
+  check('任务快照可按 Cookie 读取且字段被收紧', snapshot.status === 200 && snapshotBody.tasks.length === 1 && snapshotBody.tasks[0].sessionId === 's-demo' && snapshotBody.tasks[0].ignored === undefined && snapshotBody.tasks[0].lastReply === '已修复通知标题。', snapshot.text.slice(0, 300));
+  check('通知快照带 seq 与最近事件', snapshotBody.latestSeq === 2 && snapshotBody.events.length === 2 && snapshotBody.events[0].eventId === 'evt-2' && snapshotBody.events[0].lastReply === '验证已通过，并补充了回归测试。', snapshot.text.slice(0, 300));
   check('任务快照新鲜度可判断', snapshotBody.tasksStale === false && typeof snapshotBody.tasksUpdatedAt === 'string', snapshot.text.slice(0, 300));
   const snapshotAsDevice = await call(port, 'GET', '/__gw/notify/snapshot', { cookie: deviceCookie });
   check('设备凭证可读取通知快照', snapshotAsDevice.status === 200, String(snapshotAsDevice.status));

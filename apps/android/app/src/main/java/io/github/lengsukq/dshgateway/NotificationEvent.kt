@@ -15,6 +15,7 @@ data class NotificationEvent(
     val workspace: String?,
     val summary: String,
     val createdAt: String,
+    val lastReply: String?,
 ) {
     val isNeedsInput: Boolean get() = kind == "needs_input"
     val isSessionFinished: Boolean get() = kind == "session_finished"
@@ -33,7 +34,11 @@ data class NotificationEvent(
         }
 
     val notificationBody: String
-        get() = "${summary.trim().ifEmpty { if (isNeedsInput) "请打开 DSH 处理" else "点击查看会话" }} · 点击打开会话"
+        get() {
+            val reply = lastReply?.trim().orEmpty()
+            if (isSessionFinished && reply.isNotEmpty()) return "$reply · 点击打开会话"
+            return "${summary.trim().ifEmpty { if (isNeedsInput) "请打开 DSH 处理" else "点击查看会话" }} · 点击打开会话"
+        }
 }
 
 object NotificationEventParser {
@@ -63,6 +68,7 @@ object NotificationEventParser {
                 workspace = json.optString("workspace").takeIf { it.isNotBlank() },
                 summary = json.optString("summary"),
                 createdAt = json.optString("createdAt"),
+                lastReply = json.optString("lastReply").takeIf { it.isNotBlank() },
             )
         } catch (_: JSONException) {
             null

@@ -190,6 +190,33 @@ test('idle with pending input is not completion; clearing it later must not resu
   assert.equal(tracker.tasks()[0].state, 'stopped');
 });
 
+test('visible assistant reply is folded into the task and the completion notification', () => {
+  const { tracker, at } = makeTracker();
+  tracker.touchSession('reply', { title: 'Reply task', workspace: 'project' });
+  tracker.observeState('reply', { running: true, pendingInput: [] }, at(100));
+  tracker.applySessionEvent('reply', event('turn/start', { turn: 1 }), at(110));
+  tracker.applySessionEvent('reply', event('assistant/message', {
+    message: {
+      content: [
+        { type: 'reasoning', text: 'private reasoning must stay out' },
+        { type: 'text', text: '修复了登录流程，并补充回归测试。' },
+        { type: 'tool-call', id: 'call-1', name: 'bash', arguments: 'private arguments' },
+      ],
+    },
+  }), at(120));
+  assert.equal(tracker.tasks()[0].lastReply, '修复了登录流程，并补充回归测试。');
+
+  tracker.applySessionEvent('reply', event('turn/end', { turn: 1, reason: { kind: 'completed' } }), at(130));
+  tracker.observeState('reply', { running: false, pendingInput: [] }, at(140));
+  const finished = tracker.takeNotifications()[0];
+  assert.equal(finished.lastReply, '修复了登录流程，并补充回归测试。');
+  assert.equal(finished.lastReply.includes('private'), false);
+
+  tracker.observeState('reply', { running: true, pendingInput: [] }, at(200));
+  tracker.applySessionEvent('reply', event('turn/start', { turn: 2 }), at(210));
+  assert.equal(tracker.tasks()[0].lastReply, null, 'a new turn starts without the previous reply');
+});
+
 test('pending kinds are normalized and unknown kinds are ignored', () => {
   assert.deepEqual(normalizePendingInput(['question', 'approval', 'approval', 'bogus']), ['approval', 'question']);
   assert.deepEqual(normalizePendingInput('approval'), []);

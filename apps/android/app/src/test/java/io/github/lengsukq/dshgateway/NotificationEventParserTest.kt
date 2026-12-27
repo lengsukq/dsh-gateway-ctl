@@ -31,6 +31,7 @@ class NotificationEventParserTest {
             """
             {"seq":13,"eventId":"evt-2","kind":"session_finished","outcome":"completed",
              "sessionId":"sess-2","sessionTitle":"Review","summary":"会话已完成",
+             "lastReply":"已修复 3 个问题，并补充回归测试。",
              "createdAt":"2026-12-27T09:31:00.000Z"}
             """.trimIndent(),
         )
@@ -39,6 +40,8 @@ class NotificationEventParserTest {
         assertEquals("completed", event.outcome)
         assertEquals(NotificationService.CHANNEL_SESSION_DONE, event.channelId)
         assertEquals("会话已完成 · Review", event.notificationTitle)
+        assertTrue(event.notificationBody.contains("已修复 3 个问题"))
+        assertTrue(event.notificationBody.endsWith("点击打开会话"))
     }
 
     @Test

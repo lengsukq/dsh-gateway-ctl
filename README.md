@@ -143,7 +143,7 @@ DSH 启动完成（Web 服务就绪）后，插件探测 `127.0.0.1:3081`：
 
 ### 任务进度与会话通知
 
-网关面板新增「任务」Tab：显示等待你处理、运行中、最近完成/失败的会话，以及轮次、步骤、当前工具和最近通知。点击任务或通知会打开对应会话。
+网关面板新增「任务概览」Tab：汇总等待你处理、运行中、最近结束的会话，显示会话标题、工作区、轮次/步骤/当前工具、本轮最近一条可见回复和最近通知。点击任务或通知会打开对应会话。面板入口、APK 图标、连接页和网关口令登录页使用同一套鲸鱼娘 SVG logo（源文件 `apps/android/design/whale-girl.svg`）。
 
 - 等待审批、等待回答或等待处理时产生 `needs_input` 通知；会话从运行变为空闲（且已有 `turn/end`）时产生 `session_finished` 通知。
 - 用户主动停止、插件刚启动时的基线、子代理会话不会发通知；同一段等待只提醒一次。详见 [docs/notifications.md](docs/notifications.md)。
@@ -202,9 +202,9 @@ cd ~/.dsh/gateway && node gateway/selftest.mjs   # 或在仓库里 npm test
 | 套件 | 断言数 | 覆盖 |
 |---|---|---|
 | `gateway/selftest.mjs` | 65 | 原有门禁、配对、设备/会话、CSRF、WebSocket；新增任务快照发布、事件幂等、SSE 重放/实时推送、设备只读白名单、撤销断流 |
-| `test/plugin-selftest.mjs` | 19 | 插件 `/api/gw/*` 内部密钥、同源 + 自定义头、`canManage`、活动接口空结构 |
+| `test/plugin-selftest.mjs` | 20 | 插件 `/api/gw/*` 内部密钥、同源 + 自定义头、`canManage`、活动接口空结构、任务监视器依赖注入 |
 | `test/client-render.mjs` | 7 | 四个 Tab、只读横幅、未读徽标、`dsh_session` 深链与 WebView 全局会话桥 |
-| `test/task-activity.test.mjs` | 13 | needs_input 去重/重新武装、完成/失败/停止/中止、短回合与等待输入边界、新运行重置 |
+| `test/task-activity.test.mjs` | 14 | needs_input 去重/重新武装、完成/失败/停止/中止、短回合与等待输入边界、新运行重置、最近回复 |
 | `test/notify-store.test.mjs` | 5 | seq/持久化/幂等、保留窗口、TTL、resync gap、数据收紧 |
 | `test/task-monitor.test.mjs` | 2 | 真实事件形态折叠、子代理过滤、发布、失败重试持久化 |
 

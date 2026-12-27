@@ -30,6 +30,8 @@ export function normalizeNotificationEvent(input, nowMs) {
     summary: trimmed(input.summary, 500),
     createdAt,
   };
+  const lastReply = trimmed(input.lastReply, 320);
+  if (lastReply.length > 0) event.lastReply = lastReply;
   if (input.kind === 'needs_input') {
     const pending = Array.isArray(input.pendingKinds)
       ? [...new Set(input.pendingKinds.filter((kind) => ALLOWED_PENDING.has(kind)))].sort()

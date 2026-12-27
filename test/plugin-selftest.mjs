@@ -85,9 +85,11 @@ process.env.GW_PORT = String(port);
 
 const routes = new Map();
 const tools = new Map();
+const injectCalls = [];
 const ctx = {
   logger: () => ({ info() {}, warn() {}, error() {} }),
   inject(deps, fn) {
+    injectCalls.push([...deps]);
     if (deps.includes('webServer')) {
       fn({ webServer: { register(route) { routes.set(route.path, route.handler); return () => routes.delete(route.path); } } });
     }
@@ -194,6 +196,11 @@ try {
   check('无 x-gw-auth（本机直连）→ canManage=true', statusLocal.status === 200 && statusLocal.body.canManage === true, String(statusLocal.body && statusLocal.body.canManage));
 
   check('所有网关调用都带了 x-gw-admin', seen.length > 0 && seen.every((entry) => entry.authed), JSON.stringify(seen.filter((e) => !e.authed)));
+  check(
+    '任务监视器注入会话标题与工作目录服务',
+    injectCalls.some((deps) => ['agents', 'sessionController', 'sessionTitle', 'workingDirectory'].every((name) => deps.includes(name))),
+    JSON.stringify(injectCalls),
+  );
 } catch (error) {
   check('插件自检未抛异常', false, String((error && error.stack) || error));
 } finally {

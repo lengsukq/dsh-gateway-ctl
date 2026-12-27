@@ -143,7 +143,11 @@ DSH 启动完成（Web 服务就绪）后，插件探测 `127.0.0.1:3081`：
 
 ### 任务进度与会话通知
 
-网关面板新增「任务概览」Tab：汇总等待你处理、运行中、最近结束的会话，显示会话标题、工作区、轮次/步骤/当前工具、本轮最近一条可见回复和最近通知。点击任务或通知会打开对应会话。面板入口、APK 图标、连接页和网关口令登录页使用同一套鲸鱼娘 SVG logo（源文件 `apps/android/design/whale-girl.svg`）。
+网关面板默认打开「工作台」：汇总等待你处理、运行中、最近结束的会话，显示会话标题、工作区、轮次/步骤/当前工具、本轮最近一条可见回复和最近通知。点击任务或通知会打开对应会话。通知的已读状态按浏览器/设备凭证分别保存，打开某条通知只标记该条。
+
+Host 每 30 秒发送一次任务心跳（任务没变也发）。网关在任务超过 60 秒未刷新时标记为过期，重启后先读缓存的最近快照，因此网页和手机不会把旧任务当成正在运行。
+
+Android 登录后的首页是原生「工作台」：任务按待处理、运行中、近期结束排列，可筛选；会话、聊天、审批和上传仍使用同一个 DSH WebView。底部四个入口为工作台、会话、连接、设置，连接状态不再占用会话顶栏。
 
 - 等待审批、等待回答或等待处理时产生 `needs_input` 通知；会话从运行变为空闲（且已有 `turn/end`）时产生 `session_finished` 通知。
 - 用户主动停止、插件刚启动时的基线、子代理会话不会发通知；同一段等待只提醒一次。详见 [docs/notifications.md](docs/notifications.md)。
@@ -151,6 +155,7 @@ DSH 启动完成（Web 服务就绪）后，插件探测 `127.0.0.1:3081`：
 - 原生 Android App 在 `apps/android/`。Debug 构建：`cd apps/android && ./gradlew :app:testDebugUnitTest :app:assembleDebug`。本地 Release 构建：`./gradlew :app:assembleRelease`（产物 `apps/android/app/build/outputs/apk/release/app-release.apk`）。Release 签名使用未入库的 `apps/android/keystore.properties`，仓库不保存任何签名私钥。
 - 首次使用在 App 里填网关地址或扫描现有配对二维码，登录后在菜单里选「开启后台通知」并允许系统通知权限。网关地址支持 HTTP 与 HTTPS；公网 HTTP 会在连接时弹出非阻断的明文传输提示。App 通过 `specialUse` 前台服务保持 SSE；点击通知会打开对应会话。
 - 通知权限、登录 Cookie、服务状态都可在 App 菜单中管理。网关侧撤销设备或会话后，已有通知流也会被断开。
+- 手机上传文件时，先在应用私有缓存校验并暂存所选内容，再通过受控 FileProvider 交给 WebView；不再依赖外部文件提供方会提前失效的读取授权。网关保留 multipart 请求边界、长度和分块，以流式转发并清理中断连接。上传内容不会写入普通日志，缓存暂存最多保留 24 小时。
 
 ## 安全模型
 
@@ -201,12 +206,12 @@ cd ~/.dsh/gateway && node gateway/selftest.mjs   # 或在仓库里 npm test
 
 | 套件 | 断言数 | 覆盖 |
 |---|---|---|
-| `gateway/selftest.mjs` | 65 | 原有门禁、配对、设备/会话、CSRF、WebSocket；新增任务快照发布、事件幂等、SSE 重放/实时推送、设备只读白名单、撤销断流 |
-| `test/plugin-selftest.mjs` | 20 | 插件 `/api/gw/*` 内部密钥、同源 + 自定义头、`canManage`、活动接口空结构、任务监视器依赖注入 |
+| `gateway/selftest.mjs` | 82 | 原有门禁、配对回执/作废、设备备注与连接摘要、按凭证的已读状态、上传字节与分块透传、SSE、设备只读白名单、撤销断流 |
+| `test/plugin-selftest.mjs` | 24 | 插件 `/api/gw/*` 内部密钥、同源 + 自定义头、配对/已读/设备备注路由、`canManage`、任务监视器依赖注入 |
 | `test/client-render.mjs` | 7 | 四个 Tab、只读横幅、未读徽标、`dsh_session` 深链与 WebView 全局会话桥 |
 | `test/task-activity.test.mjs` | 15 | needs_input 去重/重新武装、完成/失败/停止/中止、短回合与等待输入边界、新运行重置、最近回复 |
 | `test/notify-store.test.mjs` | 5 | seq/持久化/幂等、保留窗口、TTL、resync gap、数据收紧 |
-| `test/task-monitor.test.mjs` | 3 | 真实事件形态折叠、子代理过滤、发布、失败重试与任务历史持久化 |
+| `test/task-monitor.test.mjs` | 4 | 真实事件形态折叠、子代理过滤、发布、失败重试、心跳与任务历史持久化 |
 
 Android：
 
@@ -216,7 +221,7 @@ cd apps/android
 ./gradlew :app:assembleRelease
 ```
 
-JVM 测试覆盖 URL 规范化与公网 HTTP 提示、网关 Cookie 过滤、事件解析和重连退避。Debug 用 debug 签名，Release 使用 `keystore.properties` 指定的专用私钥签名；签名材料不入库，构建本身不触发任何发布流程。
+JVM 测试覆盖 URL 规范化与公网 HTTP 提示、网关 Cookie 过滤、事件解析和重连退避，以及工作台状态/筛选/新鲜度、已读和上传 MIME/暂存文件名约束。Debug 用 debug 签名，Release 使用 `keystore.properties` 指定的专用私钥签名；签名材料不入库，构建本身不触发任何发布流程。
 
 线上快速验收：
 

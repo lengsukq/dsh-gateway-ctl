@@ -61,9 +61,15 @@ lastReply  # 最近一条可见 assistant 文本，最多 320 字；没有时为
 
 已撤销/过期的会话或设备会被主动断开：每次撤销、口令修改或密钥轮换后立即复核，流本身也每 30 秒复核一次。`/__gw/notify/*` 不新增长期 Bearer token，`x-gw-admin` 仍只限回环使用。
 
+## 数据新鲜度与已读状态
+
+Host 每 30 秒发布一次心跳，即使任务列表没有变化。网关以最后一次成功收到任务的时间为准：60 秒内为 `live`，超时为 `stale`，从未收到为 `unavailable`。`GET /__gw/notify/snapshot` 和插件 `/api/gw/activity` 返回同一份任务/通知数据及 `freshness`，网页和手机不再各自把旧数据推断为实时。网关重启后先读取 `notify-tasks-cache.json`，在 Host 再次心跳前明确标记过期。
+
+已读记录按 `gw_session` / `gw_device` 各自保存，不共用同一个全局计数。`POST /__gw/notify/read`（或经插件 `/api/gw/notify/read`）接受 `{eventIds:[...]}` 或 `{all:true}`；设备可以标记自己的通知，仍不能调用管理接口。状态文件为 `notify-reads.json`（0600，原子写）。只会为当前仍保留的通知保留已读记录。
+
 ## Android App
 
-`apps/android/` 是原生 Kotlin/AndroidX 工程，最低 Android 8（API 26），目标 SDK 36，编译 SDK 37.2。应用只做三件事：提供 WebView 壳、配对/登录、维持后台通知连接。
+`apps/android/` 是原生 Kotlin/AndroidX 工程，最低 Android 8（API 26），目标 SDK 36，编译 SDK 37.2。登录后先进入原生「工作台」，底部常驻「工作台 / 会话 / 连接 / 设置」；会话、审批、聊天和上传继续复用 DSH WebView。「连接」保留配对与地址，「设置」集中放后台通知和本机登录。
 
 构建（本机已经配置好 JDK 17、Android SDK 与外部盘 Gradle 缓存）：
 
@@ -80,10 +86,17 @@ Release 构建读取未入库的 `apps/android/keystore.properties`（`storeFile
 
 使用：
 
-1. 在电脑端网关面板生成二维码；APP 首屏点「扫描配对二维码」，或者把完整的 `https://<gateway>/__gw/pair?t=...` 链接粘贴到地址框并点「打开网关登录页」。
-2. 配对完成后 App 自动读取 WebView 的 `gw_session` / `gw_device` Cookie（只保存这两个网关凭证，Android Keystore AES-GCM 加密）。
-3. 菜单 →「开启后台通知」→ 允许系统通知权限。服务启动后会先取 snapshot 的 `latestSeq` 作为基线，再从 SSE 接收新事件。
+1. 在电脑端网关面板点「生成配对码」（不会因刷新自动签发）；APP 首次使用点「扫描配对二维码」，或者把完整配对链接粘贴到地址框并点「打开网关登录页」。新码会使上一个未使用的码作废，也可以在连接面板中主动作废。
+2. 配对完成后 App 自动读取 WebView 的 `gw_session` / `gw_device` Cookie（只保存这两个网关凭证，Android Keystore AES-GCM 加密）。`GET /__gw/access` 会返回当前凭证类型、设备的备注/有效期和网关到 DSH 的连通情况，App 用真实回执确认配对，而不是只猜有没有 Cookie。
+3. 「设置」→「开启后台通知」→ 允许系统通知权限。服务启动后会先取 snapshot 的 `latestSeq` 作为基线，再从 SSE 接收新事件。
 4. 通知会带 `sessionId`。App 已打开且 WebView 已就绪时调用 `window.__dshGatewayOpenSession(sessionId)`；冷启动或页面未就绪时先记下 `pendingSessionId`，页面加载完成后同样调用，`?dsh_session=<id>` 作为兜底。
+5. 工作台只有前台可见时每 5 秒刷新一次；切到后台立即停止轮询，通知仍由独立前台服务接收。离线时显示上次保存的任务并明确标出「正在刷新/离线」，不会继续显示为实时状态。
+
+## 手机上传
+
+WebView 的文件选择回调忽略接受类型的问题已修复：现在用系统的多文档选择器并保留 MIME 过滤，取消时也会结束回调。所选内容由 `UploadStaging` 读到应用私有缓存，使用有界的文件名清洗与 FileProvider 交给 WebView，避免文档提供方提前回收临时读取授权。后台任务和 URI 不会写入日志，暂存文件最多保留 24 小时，失败会明确提示而不是看起来像上传成功。
+
+网关对普通 HTTP 请求保持流式转发，保留 `Content-Length` / 分块请求和 multipart 原始字节；客户端断开或上游报错时两端连接都会释放。自检覆盖 2 MiB 二进制正文、分块上传和 SHA-256 一致性。浏览器里仍显示 DSH 自己的上传进度与结果，原生侧不另造一份上传接口。
 
 实现约束：
 

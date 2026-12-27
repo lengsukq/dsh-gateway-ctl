@@ -1,6 +1,6 @@
 {
   "name": "dsh-gateway-ctl",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Self-written remote gateway controller for DSH web: uniform credential gate on port 3081 (no IP-based free access), persisted keys/sessions/devices, paired-device fingerprints, and Cloudflare tunnel management.",
   "type": "module",
   "main": "lib/index.js",

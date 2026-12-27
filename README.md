@@ -206,7 +206,7 @@ cd ~/.dsh/gateway && node gateway/selftest.mjs   # 或在仓库里 npm test
 | `test/client-render.mjs` | 7 | 四个 Tab、只读横幅、未读徽标、`dsh_session` 深链与 WebView 全局会话桥 |
 | `test/task-activity.test.mjs` | 14 | needs_input 去重/重新武装、完成/失败/停止/中止、短回合与等待输入边界、新运行重置、最近回复 |
 | `test/notify-store.test.mjs` | 5 | seq/持久化/幂等、保留窗口、TTL、resync gap、数据收紧 |
-| `test/task-monitor.test.mjs` | 2 | 真实事件形态折叠、子代理过滤、发布、失败重试持久化 |
+| `test/task-monitor.test.mjs` | 3 | 真实事件形态折叠、子代理过滤、发布、失败重试与任务历史持久化 |
 
 Android：
 

@@ -161,3 +161,52 @@ test('outbox persists an event while the gateway is unavailable and retries it l
   await waitFor(() => events.some((payload) => payload.events.some((event) => event.kind === 'needs_input')), 'retried publish');
   assert.equal(events.some((payload) => payload.events.some((event) => event.kind === 'needs_input')), true);
 });
+
+test('finished task and its visible reply survive a monitor restart', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gw-task-history-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+
+  const listeners = new Map();
+  const state = { active: true, running: false, pendingInput: [] };
+  const agent = { status: 'idle', session: { id: 'saved', header: { cwd: '/tmp/project' } } };
+  const ctx = {
+    agents: { list: () => [agent] },
+    sessionController: { state: async () => state },
+    sessionTitle: { get: () => ({ title: 'Saved feature' }) },
+    workingDirectory: { get: () => '/tmp/project' },
+    on(name, callback) {
+      listeners.set(name, callback);
+      return () => listeners.delete(name);
+    },
+  };
+  const options = { directory, log() {}, publish: async () => ({ ok: true, status: 200 }) };
+
+  const first = createTaskMonitor(ctx, options);
+  await first.start();
+  await waitFor(() => first.snapshot().tasks.length === 0, 'idle baseline');
+  state.running = true;
+  agent.status = 'running';
+  listeners.get('agent/status')({ agent, status: 'running' });
+  listeners.get('session/event')(agent.session, { type: 'turn/start', data: { turn: 1 } });
+  listeners.get('session/event')(agent.session, {
+    type: 'assistant/message',
+    data: { message: { content: [{ type: 'text', text: '已完成概览页，并补充回归测试。' }] } },
+  });
+  listeners.get('session/event')(agent.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+  state.running = false;
+  agent.status = 'idle';
+  listeners.get('agent/status')({ agent, status: 'idle' });
+  await waitFor(() => first.snapshot().tasks.some((task) => task.state === 'completed'), 'first completion');
+  await waitFor(() => fs.existsSync(path.join(directory, 'notify-tasks.json')), 'task history file');
+  first.stop();
+
+  const second = createTaskMonitor(ctx, options);
+  t.after(() => second.stop());
+  await second.start();
+  await waitFor(() => second.snapshot().tasks.some((task) => task.sessionId === 'saved'), 'history reload');
+  const restored = second.snapshot().tasks.find((task) => task.sessionId === 'saved');
+  assert.equal(restored.state, 'completed');
+  assert.equal(restored.title, 'Saved feature');
+  assert.equal(restored.lastReply, '已完成概览页，并补充回归测试。');
+  second.stop();
+});

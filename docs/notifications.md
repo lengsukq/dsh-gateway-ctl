@@ -28,6 +28,8 @@ pendingKinds, turn, step, tool, startedAt, updatedAt, outcome, finishedAt,
 lastReply  # 最近一条可见 assistant 文本，最多 320 字；没有时为 null
 ```
 
+任务快照包含当前会话，以及最近 24 小时内的已结束任务（最多 24 个）；这份历史写在网关目录的 `notify-tasks.json`，DSH/插件重启后仍会显示在任务概览中。
+
 通知事件：
 
 ```json

@@ -1393,255 +1393,238 @@ const WHALE_GIRL_LOGO_SVG = `<svg role="img" aria-label="DSH 网关鲸鱼娘" xm
   </g>
 </svg>`;
 
-function loginPage(errorText, lockedSec) {
-  const isLocked = Boolean(lockedSec && lockedSec > 0);
+const AUTH_PAGE_STYLES = `
+    :root {
+      color-scheme: light dark;
+      --page: #F4F7FA;
+      --surface: #FFFFFF;
+      --text: #172733;
+      --muted: #435967;
+      --line: #D5E0E7;
+      --field-line: #718592;
+      --action: #096A8B;
+      --action-hover: #075976;
+      --action-pressed: #064B65;
+      --on-action: #FFFFFF;
+      --error: #9C252A;
+      --error-surface: #FFF0EF;
+      --shadow: 0 12px 32px rgb(23 39 51 / 8%);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --page: #101A22;
+        --surface: #182630;
+        --text: #E6EFF5;
+        --muted: #AEC1CD;
+        --line: #354A57;
+        --field-line: #6E8798;
+        --action: #80CBE3;
+        --action-hover: #A4DBEC;
+        --action-pressed: #6FB8D1;
+        --on-action: #102733;
+        --error: #FFB8B5;
+        --error-surface: #402A2E;
+        --shadow: 0 12px 32px rgb(0 0 0 / 22%);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      display: flex;
+      flex-direction: column;
+      margin: 0;
+      min-block-size: 100vh;
+      min-block-size: 100svh;
+      padding: clamp(1rem, 4vw, 3rem);
+      background: var(--page);
+      color: var(--text);
+      font: 1rem/1.55 system-ui, sans-serif;
+      overflow-wrap: anywhere;
+    }
+    .auth-card {
+      inline-size: 100%;
+      max-inline-size: 28rem;
+      margin: auto;
+      padding: clamp(1.25rem, 5vw, 2.25rem);
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 1.25rem;
+      box-shadow: var(--shadow);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      margin-block-end: 1.5rem;
+      color: var(--text);
+      font-weight: 650;
+    }
+    .brand-mark { flex: none; inline-size: 3rem; }
+    .brand-mark svg { display: block; inline-size: 100%; block-size: auto; clip-path: inset(2.35% round 21.9%); }
+    h1 {
+      margin: 0 0 0.5rem;
+      font-size: clamp(1.5rem, 1.25rem + 1.25vw, 1.875rem);
+      line-height: 1.25;
+    }
+    p { margin: 0; color: var(--muted); }
+    .auth-content { margin-block-start: 1.5rem; }
+    .auth-form { display: grid; gap: 1rem; }
+    label { display: block; margin-block-end: 0.375rem; font-weight: 650; }
+    .password-row { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+    input, button { font: inherit; }
+    input {
+      flex: 1 1 10rem;
+      min-inline-size: 0;
+      min-block-size: 3rem;
+      padding: 0.625rem 0.75rem;
+      border: 1px solid var(--field-line);
+      border-radius: 0.625rem;
+      background: var(--page);
+      color: var(--text);
+    }
+    input[aria-invalid="true"] { border-color: var(--error); }
+    input:disabled { opacity: 1; }
+    .visibility-toggle, .primary-action {
+      min-block-size: 3rem;
+      padding: 0.625rem 0.875rem;
+      border: 1px solid transparent;
+      border-radius: 0.625rem;
+      font-weight: 650;
+      cursor: pointer;
+    }
+    .visibility-toggle {
+      min-inline-size: 3rem;
+      border-color: var(--field-line);
+      background: var(--surface);
+      color: var(--action);
+    }
+    .primary-action {
+      display: block;
+      inline-size: 100%;
+      background: var(--action);
+      color: var(--on-action);
+      text-align: center;
+      text-decoration: none;
+    }
+    .primary-action:disabled {
+      border-color: var(--line);
+      background: var(--page);
+      color: var(--muted);
+      cursor: not-allowed;
+      font-variant-numeric: tabular-nums;
+    }
+    @media (hover: hover) {
+      .visibility-toggle:hover { background: var(--page); }
+      .primary-action:hover:not(:disabled) { background: var(--action-hover); }
+    }
+    .visibility-toggle:active { background: var(--line); }
+    .primary-action:active:not(:disabled) { background: var(--action-pressed); }
+    :focus-visible { outline: 3px solid var(--action); outline-offset: 3px; }
+    .feedback {
+      padding: 0.625rem 0.75rem;
+      border-inline-start: 3px solid var(--error);
+      border-radius: 0.375rem;
+      background: var(--error-surface);
+      color: var(--error);
+    }
+    .password-row + .feedback { margin-block-start: 0.625rem; }
+    .recovery-note { margin-block-start: 0.75rem; }
+    @media (prefers-reduced-motion: no-preference) {
+      .primary-action, .visibility-toggle { transition: background-color 120ms ease-out; }
+    }
+  `;
+
+function authPage({ heading, description, content }) {
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-  <title>DSH 远程网关验证</title>
-  <style>
-    :root {
-      --bg: #f8fafc;
-      --card-bg: #ffffff;
-      --border: #e2e8f0;
-      --border-focus: #0284c7;
-      --text-primary: #0f172a;
-      --text-secondary: #64748b;
-      --brand: #0284c7;
-      --brand-hover: #0369a1;
-      --error: #ef4444;
-      --error-bg: #fef2f2;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      min-height: 100vh;
-      background: var(--bg);
-      background-image: 
-        radial-gradient(circle at 50% 0%, rgba(14, 165, 233, 0.15) 0%, transparent 65%),
-        radial-gradient(circle at 100% 100%, rgba(56, 189, 248, 0.08) 0%, transparent 40%);
-      color: var(--text-primary);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 20px;
-    }
-    .card {
-      width: 100%;
-      max-width: 380px;
-      background: var(--card-bg);
-      border: 1px solid var(--border);
-      border-radius: 20px;
-      padding: 36px 28px;
-      box-shadow: 0 20px 45px -10px rgba(14, 116, 144, 0.12), 0 0 0 1px rgba(226, 232, 240, 0.6);
-      text-align: center;
-      animation: fadeIn 0.3s ease-out;
-    }
-    @keyframes fadeIn {
-      from { opacity: 0; transform: scale(0.96) translateY(6px); }
-      to { opacity: 1; transform: scale(1) translateY(0); }
-    }
-    .brand-mark {
-      width: 72px;
-      height: 72px;
-      margin: 0 auto 16px;
-      border-radius: 18px;
-      overflow: hidden;
-      box-shadow: 0 12px 28px -8px rgba(2, 132, 199, 0.38);
-    }
-    .brand-mark svg { display: block; width: 100%; height: 100%; }
-    h1 {
-      margin: 0 0 6px;
-      font-size: 20px;
-      font-weight: 600;
-      color: var(--text-primary);
-      letter-spacing: -0.02em;
-    }
-    p {
-      margin: 0 0 20px;
-      font-size: 13px;
-      color: var(--text-secondary);
-      line-height: 1.5;
-    }
-    .alert {
-      background: var(--error-bg);
-      border: 1px solid #fecdd3;
-      color: var(--error);
-      padding: 9px 12px;
-      border-radius: 10px;
-      font-size: 13px;
-      margin-bottom: 16px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      animation: shake 0.35s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
-    }
-    @keyframes shake {
-      10%, 90% { transform: translate3d(-1px, 0, 0); }
-      20%, 80% { transform: translate3d(2px, 0, 0); }
-      30%, 50%, 70% { transform: translate3d(-3px, 0, 0); }
-      40%, 60% { transform: translate3d(3px, 0, 0); }
-    }
-    .pw-wrap {
-      position: relative;
-      margin-bottom: 18px;
-    }
-    input {
-      width: 100%;
-      background: #f8fafc;
-      border: 1px solid #cbd5e1;
-      color: var(--text-primary);
-      border-radius: 12px;
-      padding: 12px 46px 12px 14px;
-      font-size: 15px;
-      outline: none;
-      transition: all 0.2s;
-    }
-    input:focus {
-      background: #ffffff;
-      border-color: var(--border-focus);
-      box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.2);
-    }
-    .pw-toggle {
-      position: absolute;
-      right: 8px;
-      top: 50%;
-      transform: translateY(-50%);
-      background: none;
-      border: none;
-      color: var(--text-secondary);
-      font-size: 18px;
-      cursor: pointer;
-      padding: 6px;
-      border-radius: 8px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      transition: color 0.15s;
-    }
-    .pw-toggle:hover { color: var(--text-primary); }
-    button.submit {
-      width: 100%;
-      background: var(--brand);
-      border: none;
-      color: #ffffff;
-      border-radius: 12px;
-      padding: 12px;
-      font-size: 15px;
-      font-weight: 600;
-      cursor: pointer;
-      box-shadow: 0 4px 14px rgba(2, 132, 199, 0.35);
-      transition: all 0.2s;
-    }
-    button.submit:hover:not(:disabled) {
-      background: var(--brand-hover);
-      box-shadow: 0 6px 18px rgba(2, 132, 199, 0.45);
-      transform: translateY(-1px);
-    }
-    button.submit:disabled {
-      opacity: 0.5;
-      cursor: not-allowed;
-      box-shadow: none;
-    }
-    .hint {
-      margin-top: 20px;
-      font-size: 12px;
-      color: #94a3b8;
-      line-height: 1.4;
-    }
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>${heading} · DSH 远程网关</title>
+  <style>${AUTH_PAGE_STYLES}</style>
 </head>
 <body>
-  <div class="card">
-    <div class="brand-mark">
-      ${WHALE_GIRL_LOGO_SVG}
-    </div>
-    <h1>DSH 远程安全网关</h1>
-    <p>访问已受安全防护，请输入访问口令验证后进入桌面</p>
-    ${errorText ? `<div class="alert"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg> ${errorText}</div>` : ''}
-    <form method="post" action="/__gw/login">
-      <div class="pw-wrap">
-        <input id="pw" type="password" name="password" placeholder="请输入网关访问口令" autofocus autocomplete="current-password" required ${isLocked ? 'disabled' : ''}>
-        <button class="pw-toggle" type="button" id="pwToggle" title="显示/隐藏口令" aria-label="显示/隐藏口令" ${isLocked ? 'disabled' : ''}>
-          <svg id="eyeOpen" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
-          <svg id="eyeClosed" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:none"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
-        </button>
+  <main class="auth-card">
+    <header>
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">${WHALE_GIRL_LOGO_SVG}</span>
+        <span>DSH 远程网关</span>
       </div>
-      <button class="submit" id="subBtn" type="submit" ${isLocked ? 'disabled' : ''}>${isLocked ? `已锁定 (${lockedSec}s)` : '立即进入'}</button>
-    </form>
-    <div class="hint">安全提示：支持一次性二维码配对、设备独立撤销与加盐 scrypt 强哈希防护</div>
-  </div>
-  <script>
-    (function(){
-      var input = document.getElementById('pw');
-      var btn = document.getElementById('pwToggle');
-      var eyeOpen = document.getElementById('eyeOpen');
-      var eyeClosed = document.getElementById('eyeClosed');
-      btn.onclick = function() {
-        var isText = input.type === 'text';
-        input.type = isText ? 'password' : 'text';
-        eyeOpen.style.display = isText ? 'block' : 'none';
-        eyeClosed.style.display = isText ? 'none' : 'block';
-      };
-      var locked = ${lockedSec || 0};
-      if (locked > 0) {
-        var subBtn = document.getElementById('subBtn');
-        var timer = setInterval(function() {
-          locked--;
-          if (locked <= 0) {
-            clearInterval(timer);
-            location.reload();
-          } else {
-            subBtn.textContent = '已锁定 (' + locked + 's)';
-          }
-        }, 1000);
-      }
-    })();
-  </script>
+      <h1>${heading}</h1>
+      <p>${description}</p>
+    </header>
+    <div class="auth-content">${content}</div>
+  </main>
 </body>
 </html>`;
 }
 
-function pairErrorPage(msg) {
-  return `<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>配对失效 - DSH 远程网关</title>
-  <style>
-    body {
-      margin: 0; min-height: 100vh; background: #f8fafc;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      display: flex; align-items: center; justify-content: center; padding: 20px;
-    }
-    .card {
-      max-width: 360px; width: 100%; background: #ffffff; border: 1px solid #e2e8f0;
-      border-radius: 20px; padding: 32px 24px; text-align: center;
-      box-shadow: 0 20px 40px -10px rgba(0,0,0,0.08);
-    }
-    .icon { font-size: 40px; margin-bottom: 12px; }
-    h1 { font-size: 18px; margin: 0 0 8px; color: #0f172a; }
-    p { font-size: 13px; color: #64748b; line-height: 1.5; margin: 0 0 20px; }
-    a {
-      display: inline-block; background: #0284c7; color: #fff; text-decoration: none;
-      padding: 10px 20px; border-radius: 10px; font-size: 13px; font-weight: 600;
-    }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <div class="icon">⌛</div>
-    <h1>配对链接已失效</h1>
-    <p>${msg || '该一次性配对令牌已过期或已被使用。为保障安全，请在电脑端重新刷新二维码后再次扫码。'}</p>
-    <a href="/__gw/login">前往普通口令登录</a>
-  </div>
-</body>
-</html>`;
+const PASSWORD_VISIBILITY_SCRIPT = `<script>
+  (function () {
+    const input = document.getElementById('pw');
+    const toggle = document.getElementById('pwToggle');
+    toggle.addEventListener('click', function () {
+      const reveal = input.type === 'password';
+      input.type = reveal ? 'text' : 'password';
+      toggle.textContent = reveal ? '隐藏' : '显示';
+      toggle.setAttribute('aria-label', reveal ? '隐藏口令' : '显示口令');
+    });
+    toggle.hidden = false;
+  })();
+</script>`;
+
+function lockCountdownScript(lockedSec) {
+  return `<script>
+    (function () {
+      const countdown = document.getElementById('lock-countdown');
+      let remaining = ${lockedSec};
+      const timer = setInterval(function () {
+        remaining--;
+        if (remaining <= 0) {
+          clearInterval(timer);
+          location.reload();
+        } else {
+          countdown.textContent = remaining;
+        }
+      }, 1000);
+    })();
+  </script>`;
+}
+
+function loginPage({ error, lockedSec = 0 } = {}) {
+  const locked = lockedSec > 0;
+  const wrongPassword = error === 'password';
+  return authPage({
+    heading: '口令登录',
+    description: '输入网关访问口令，继续访问 DSH。',
+    content: `
+      <form class="auth-form" method="post" action="/__gw/login">
+        ${locked ? '<p class="feedback" role="alert">尝试次数过多，登录已暂时锁定。请等待解锁后再试。</p>' : ''}
+        ${error === 'unavailable' ? '<p class="feedback" role="alert">暂时无法登录。请确认电脑上的 DSH 已启动，再重试。</p>' : ''}
+        <div>
+          <label for="pw">网关访问口令</label>
+          <div class="password-row">
+            <input id="pw" name="password" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go" required${locked ? ' disabled' : ''}${wrongPassword ? ' aria-invalid="true" aria-describedby="password-error"' : ''}>
+            ${locked ? '' : '<button type="button" class="visibility-toggle" id="pwToggle" aria-controls="pw" aria-label="显示口令" hidden>显示</button>'}
+          </div>
+          ${wrongPassword ? '<p class="feedback" id="password-error" role="alert">口令错误，请核对后重新输入。</p>' : ''}
+        </div>
+        <button type="submit" class="primary-action"${locked ? ' disabled' : ''}>${locked ? `已锁定 · <span id="lock-countdown">${lockedSec}</span> 秒` : '登录'}</button>
+      </form>
+      ${locked ? lockCountdownScript(lockedSec) : PASSWORD_VISIBILITY_SCRIPT}`,
+  });
+}
+
+function pairErrorPage({ unavailable = false } = {}) {
+  return authPage({
+    heading: unavailable ? '配对暂不可用' : '配对二维码已失效',
+    description: unavailable
+      ? '请确认电脑上的 DSH 已启动，再刷新配对二维码并重新扫码。'
+      : '这个二维码已过期或已被使用。请在电脑端刷新配对二维码，再用手机重新扫码。',
+    content: `
+      <a class="primary-action" href="/__gw/login">改用口令登录</a>
+      ${unavailable ? '<p class="recovery-note">口令登录也需要电脑上的 DSH 正常运行。</p>' : ''}`,
+  });
 }
 
 function readBody(req, limit = 4096) {
@@ -2146,13 +2129,13 @@ const server = http.createServer(async (req, res) => {
       }
       if (!refreshDshSecret()) {
         appendAccessLog({ ip: clientIp, method: 'GET', path: '/__gw/pair', status: 'PAIR_UNAVAILABLE', ua, note: 'dsh browser secret missing' });
-        sendHtml(res, 503, pairErrorPage('网关暂时无法完成 DSH 代签：找不到 DSH 的浏览器会话密钥。请确认 DSH 已启动后再刷新二维码，或改用口令登录。'));
+        sendHtml(res, 503, pairErrorPage({ unavailable: true }));
         return;
       }
       const record = consumePairingToken(url.searchParams.get('t'));
       if (!record) {
         appendAccessLog({ ip: clientIp, method: 'GET', path: '/__gw/pair', status: 'PAIR_INVALID', ua, note: 'token expired or reused' });
-        sendHtml(res, 400, pairErrorPage('该配对二维码已失效或已被使用，请在电脑端刷新后重新扫码。'));
+        sendHtml(res, 400, pairErrorPage());
         return;
       }
 
@@ -2346,7 +2329,7 @@ const server = http.createServer(async (req, res) => {
         const limit = checkLoginAllowed({ clientIp, peerIp: peer });
         if (!limit.allowed) {
           appendAccessLog({ ip: clientIp, method: 'POST', path: '/__gw/login', status: 'RATE_LIMIT', ua, note: `locked remain ${limit.remainSec}s (scope=${limit.scope})` });
-          sendHtml(res, 429, loginPage(`尝试失败次数过多，已被临时锁定，请等待 ${limit.remainSec} 秒后再试`, limit.remainSec));
+          sendHtml(res, 429, loginPage({ lockedSec: limit.remainSec }));
           return;
         }
 
@@ -2359,7 +2342,7 @@ const server = http.createServer(async (req, res) => {
           resetLoginFailure({ clientIp, peerIp: peer });
           if (!refreshDshSecret()) {
             appendAccessLog({ ip: clientIp, method: 'POST', path: '/__gw/login', status: 'LOGIN_NO_COSIGN', ua });
-            sendHtml(res, 503, loginPage('网关暂时无法完成 DSH 代签（找不到 DSH 浏览器会话密钥）。请确认 DSH 已启动后重试。', 0));
+            sendHtml(res, 503, loginPage({ error: 'unavailable' }));
             return;
           }
           setLoginCookies(res, req, isReqHttps(req));
@@ -2369,11 +2352,8 @@ const server = http.createServer(async (req, res) => {
           recordLoginFailure({ clientIp, peerIp: peer });
           const afterLimit = checkLoginAllowed({ clientIp, peerIp: peer });
           const lockedSec = !afterLimit.allowed ? afterLimit.remainSec : 0;
-          const errText = lockedSec > 0
-            ? `连续失败次数过多，已被临时锁定，请等待 ${lockedSec} 秒后再试`
-            : '口令错误，请重新输入';
           appendAccessLog({ ip: clientIp, method: 'POST', path: '/__gw/login', status: 'LOGIN_FAIL', ua, note: lockedSec > 0 ? `now locked ${lockedSec}s` : 'bad password' });
-          sendHtml(res, 200, loginPage(errText, lockedSec));
+          sendHtml(res, 200, loginPage(lockedSec > 0 ? { lockedSec } : { error: 'password' }));
         }
         return;
       }
@@ -2384,7 +2364,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       const limit = checkLoginAllowed({ clientIp, peerIp: peer });
-      sendHtml(res, 200, loginPage(limit.allowed ? '' : `尝试失败次数过多，已被临时锁定，请等待 ${limit.remainSec} 秒后再试`, limit.allowed ? 0 : limit.remainSec));
+      sendHtml(res, 200, loginPage({ lockedSec: limit.allowed ? 0 : limit.remainSec }));
       return;
     }
 

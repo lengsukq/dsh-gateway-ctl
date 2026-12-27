@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import crypto from 'node:crypto';
 
 const GATEWAY = fileURLToPath(new URL('./gateway.mjs', import.meta.url));
 const results = [];
@@ -34,6 +35,22 @@ function freePort() {
 function startUpstream() {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
+      if (req.url === '/__upload') {
+        const hash = crypto.createHash('sha256');
+        let size = 0;
+        req.on('data', (chunk) => { size += chunk.length; hash.update(chunk); });
+        req.on('end', () => {
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({
+            size,
+            sha256: hash.digest('hex'),
+            contentLength: req.headers['content-length'] || null,
+            transferEncoding: req.headers['transfer-encoding'] || null,
+          }));
+        });
+        req.on('error', () => res.destroy());
+        return;
+      }
       res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
       res.end(`UPSTREAM_OK ${req.url}`);
     });
@@ -258,6 +275,32 @@ try {
   const proxiedApi = await call(port, 'GET', '/api/gw/status', { cookie: sessionCookie });
   check('会话 Cookie 放行页面', rootAuthed.status === 200 && rootAuthed.text.includes('UPSTREAM_OK'), `${rootAuthed.status} ${rootAuthed.text.slice(0, 60)}`);
   check('会话 Cookie 放行 /api 代理', proxiedApi.status === 200, String(proxiedApi.status));
+
+  const uploadBody = crypto.randomBytes(2 * 1024 * 1024 + 137);
+  const uploadHash = crypto.createHash('sha256').update(uploadBody).digest('hex');
+  const uploadRes = await fetch(`http://127.0.0.1:${port}/__upload`, {
+    method: 'POST',
+    headers: { cookie: sessionCookie, 'content-type': 'application/octet-stream' },
+    body: uploadBody,
+  });
+  const uploadReply = await uploadRes.json();
+  check('上传正文按字节透传', uploadRes.status === 200 && uploadReply.size === uploadBody.length && uploadReply.sha256 === uploadHash, JSON.stringify(uploadReply));
+  const uploadChunked = await new Promise((resolve, reject) => {
+    const request = http.request({
+      host: '127.0.0.1', port, path: '/__upload', method: 'POST',
+      headers: { cookie: sessionCookie, 'content-type': 'multipart/form-data; boundary=gw-selftest', 'transfer-encoding': 'chunked' },
+    }, (response) => {
+      let text = '';
+      response.on('data', (chunk) => { text += chunk; });
+      response.on('end', () => resolve({ status: response.statusCode, body: JSON.parse(text) }));
+    });
+    request.on('error', reject);
+    for (let offset = 0; offset < uploadBody.length; offset += 64 * 1024) {
+      request.write(uploadBody.subarray(offset, Math.min(offset + 64 * 1024, uploadBody.length)));
+    }
+    request.end();
+  });
+  check('分块上传保留边界与长度', uploadChunked.status === 200 && uploadChunked.body.sha256 === uploadHash && uploadChunked.body.contentLength === null && uploadChunked.body.transferEncoding === 'chunked', JSON.stringify(uploadChunked.body));
 
   // 9) sessions.json 只存哈希
   const sessionsFile = path.join(dir, 'sessions.json');

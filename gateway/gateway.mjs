@@ -1517,16 +1517,40 @@ function proxyHttp(req, res) {
       headers.location = headers.location.split(`${UP_HOST}:${UP_PORT}`).join(incomingHost);
     }
     res.writeHead(upRes.statusCode || 200, headers);
+    upRes.on('error', () => res.destroy());
     upRes.pipe(res);
   });
 
-  up.on('error', (err) => {
+  // 上传可以在任意字节处断开。请求体流式转发，绝不整包缓存；客户端离开或
+  // 上游失败时同时释放另一端，避免半开的连接和临时资源一直挂着。
+  let settled = false;
+  const fail = (err) => {
+    if (settled) return;
+    settled = true;
     console.error(`[gw] upstream error for ${req.url}:`, err.message);
     appendAccessLog({ ip: clientIp, method: req.method, path: pathname, status: 'UPSTREAM_ERROR', ua: req.headers['user-agent'] || '', note: err.message });
-    if (!res.headersSent) {
+    if (!res.headersSent && !res.destroyed) {
       res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
       res.end(`gateway bad gateway: upstream ${UP_HOST}:${UP_PORT} unreachable\n`);
+    } else if (!res.destroyed) {
+      res.destroy();
     }
+  };
+  up.on('error', (err) => {
+    fail(err);
+  });
+  up.on('response', () => { settled = true; });
+  up.on('close', () => {
+    if (!res.writableEnded && !res.destroyed) res.destroy();
+  });
+  res.on('close', () => {
+    if (!res.writableEnded && !up.destroyed) up.destroy();
+  });
+  res.on('error', () => {
+    if (!up.destroyed) up.destroy();
+  });
+  req.on('error', () => {
+    if (!up.destroyed) up.destroy();
   });
 
   req.pipe(up);

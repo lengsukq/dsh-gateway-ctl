@@ -141,12 +141,16 @@ try {
   await new Promise((resolve) => setTimeout(resolve, 50));
 
   check('注册了 /api/gw/* 路由', ['/api/gw/status', '/api/gw/keys', '/api/gw/devices', '/api/gw/config'].every((p) => routes.has(p)), [...routes.keys()].join(','));
+  check('注册了任务活动接口', routes.has('/api/gw/activity'), [...routes.keys()].join(','));
   check('注册了 gw_gateway 工具', tools.has('gw_gateway'), [...tools.keys()].join(','));
 
   // 核心回归: 探测状态时必须带内部管理密钥, 否则只有最小字段
   const status = await callRoute('/api/gw/status');
   check('/api/gw/status 返回全量网关状态', status.status === 200 && status.body.gateway && status.body.gateway.authed === true, JSON.stringify(status.body && status.body.gateway));
   check('/api/gw/status 带出 config / overlayCidrs', Boolean(status.body.gateway.config && status.body.gateway.config.deviceTtlDays === 365 && Array.isArray(status.body.gateway.overlayCidrs)), JSON.stringify(status.body.gateway));
+
+  const activity = await callRoute('/api/gw/activity');
+  check('/api/gw/activity 无监控时返回稳定空结构', activity.status === 200 && activity.body.ok === true && Array.isArray(activity.body.tasks) && Array.isArray(activity.body.events), activity.raw);
 
   const keys = await callRoute('/api/gw/keys');
   check('/api/gw/keys 通过内部密钥认证', keys.status === 200 && keys.body.ok === true && keys.body.admin.exists === true, keys.raw);

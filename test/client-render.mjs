@@ -35,10 +35,40 @@ const KEY_SUMMARY = {
   dshCosign: { ok: true },
 };
 
+const ACTIVITY = {
+  ok: true,
+  tasks: [
+    {
+      sessionId: 'sess-wait', title: '等待审批的会话', workspace: 'project', state: 'needs_input',
+      pendingKinds: ['approval'], turn: 2, step: 3, tool: 'bash',
+      startedAt: '2026-12-27T09:00:00.000Z', updatedAt: '2026-12-27T09:30:00.000Z',
+      outcome: null, finishedAt: null,
+    },
+    {
+      sessionId: 'sess-run', title: '正在运行的会话', workspace: 'app', state: 'running',
+      pendingKinds: [], turn: 1, step: 4, tool: 'read',
+      startedAt: '2026-12-27T09:10:00.000Z', updatedAt: '2026-12-27T09:31:00.000Z',
+      outcome: null, finishedAt: null,
+    },
+    {
+      sessionId: 'sess-done', title: '已完成的会话', workspace: 'docs', state: 'completed',
+      pendingKinds: [], turn: 1, step: 1, tool: null,
+      startedAt: '2026-12-27T08:00:00.000Z', updatedAt: '2026-12-27T08:05:00.000Z',
+      outcome: 'completed', finishedAt: '2026-12-27T08:05:00.000Z',
+    },
+  ],
+  events: [
+    { eventId: 'evt-2', kind: 'session_finished', outcome: 'completed', sessionId: 'sess-done', sessionTitle: '已完成的会话', summary: '会话已完成', workspace: 'docs', createdAt: '2026-12-27T08:05:00.000Z' },
+    { eventId: 'evt-1', kind: 'needs_input', pendingKinds: ['approval'], sessionId: 'sess-wait', sessionTitle: '等待审批的会话', summary: '等待你批准操作', workspace: 'project', createdAt: '2026-12-27T09:30:00.000Z' },
+  ],
+  updatedAt: '2026-12-27T09:32:00.000Z',
+};
+
 function fakeFetch(url) {
   const s = String(url || '');
   let payload = { ok: true };
   if (s.includes('/api/gw/status')) payload = DATA;
+  else if (s.includes('/api/gw/activity')) payload = ACTIVITY;
   else if (s.includes('/api/gw/devices')) payload = { ok: true, devices: DEVICES };
   else if (s.includes('/api/gw/keys')) payload = KEY_SUMMARY;
   else if (s.includes('/api/gw/logs')) payload = { ok: true, logs: [] };
@@ -63,9 +93,11 @@ function makeReact(withPanelCapture) {
       if (pass.mode === 'entry') {
         if (idx === 0) value = pass.entryOpen;
         else if (idx === 1) value = true;
+        else if (init && typeof init === 'object' && init.phase === 'loading') value = { phase: 'ready', data: ACTIVITY, error: '' };
         return [value, () => {}];
       }
       if (init && typeof init === 'object' && init.kind === 'loading') value = { kind: 'ready', data: DATA, refreshing: false };
+      else if (init && typeof init === 'object' && init.phase === 'loading') value = { phase: 'ready', data: ACTIVITY, error: '' };
       else if (init === 'loading') value = { kind: 'ready', data: DATA, refreshing: false };
       else if (init === 'qr') value = pass.tab;
       else if (Array.isArray(init)) value = DEVICES;
@@ -134,8 +166,14 @@ function collectText(node, out = []) {
 
 let failed = 0;
 const expectations = {
-  qr: ['公网远程访问', '局域网直连 (扫码配对)', '复制一次性配对链接', '/__gw/pair?t=pairTok123'],
+  qr: ['公网远程', '局域网', '一次性配对 (90s)', '复制一次性配对链接', '/__gw/pair?t=pairTok123'],
   remotes: ['管理用于外网访问的域名', '我的'],
+  tasks: [
+    '任务 · 2', '等待你 1 · 运行中 1',
+    '等待你：审批', '等待审批的会话', '第 2 轮 · 第 3 步 · 工具 bash',
+    '运行中', '正在运行的会话', '已完成', '已完成的会话',
+    '最近通知', '等待你批准操作 · 等待审批的会话', '会话已完成 · 已完成的会话',
+  ],
   settings: [
     '设备', '活跃 3', '已失效 1', '撤销全部',
     '访问策略', '全部来源需登录', '3080 仅本机', '入口 2',
@@ -195,10 +233,45 @@ try {
 try {
   pass = { mode: 'entry', entryOpen: false };
   hookIndex = 0;
-  Entry({ wide: false });
-  console.log('✓ 侧栏入口(关闭态)渲染正常');
+  const entryTree = Entry({ wide: false });
+  if (!JSON.stringify(entryTree).includes('2 条未读通知')) {
+    throw new Error('侧栏入口没有显示未读通知徽标');
+  }
+  console.log('✓ 侧栏入口(关闭态)与未读徽标渲染正常');
 } catch (e) {
   console.error(`✗ 侧栏入口渲染抛错\n${(e && e.stack) || e}`);
+  failed += 1;
+}
+
+// 会话深链：查询参数被消费后清除，WebView 的全局桥只调用官方 uiWorkspace.openSession
+try {
+  const opened = [];
+  let disposeDeepLink = null;
+  const deepLinkCtx = {
+    inject(deps, callback) {
+      if (!deps.includes('uiWorkspace')) return;
+      const dispose = callback({ uiWorkspace: { openSession(sessionId) { opened.push(sessionId); } } });
+      if (typeof dispose === 'function') disposeDeepLink = dispose;
+    },
+    slots: { inject(_name, callback) { callback(); }, register() { return () => {}; } },
+  };
+  sandbox.window.location = {
+    host: '127.0.0.1:3080', protocol: 'http:', origin: 'http://127.0.0.1:3080',
+    href: 'http://127.0.0.1:3080/?dsh_session=sess-42&keep=1',
+  };
+  let replacedHref = '';
+  sandbox.window.history = { state: null, replaceState(_state, _title, href) { replacedHref = href; } };
+  mod.apply(deepLinkCtx);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  if (opened.length !== 1 || opened[0] !== 'sess-42') throw new Error(`deep link opened ${JSON.stringify(opened)}`);
+  if (replacedHref !== '/?keep=1') throw new Error(`deep link URL not cleaned: ${replacedHref}`);
+  if (sandbox.window.__dshGatewayOpenSession('sess-99') !== true || opened.at(-1) !== 'sess-99') throw new Error('global session bridge failed');
+  if (sandbox.window.__dshGatewayOpenSession('bad id') !== false) throw new Error('invalid session id must be rejected');
+  if (opened.length !== 2) throw new Error('invalid session id reached uiWorkspace');
+  disposeDeepLink?.();
+  console.log('✓ 会话深链与 WebView 全局桥正常');
+} catch (e) {
+  console.error(`✗ 会话深链测试失败\n${(e && e.stack) || e}`);
   failed += 1;
 }
 

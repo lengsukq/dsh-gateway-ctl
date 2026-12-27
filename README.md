@@ -1,6 +1,6 @@
 # dsh-gateway-ctl
 
-DSH（DeepSeek Harness）自研远程网关插件：无需第三方远程插件，即可在外网通过浏览器访问家里的 DSH Web GUI。
+DSH（DeepSeek Harness）自研远程网关插件：无需第三方远程插件，即可在外网通过浏览器访问家里的 DSH Web GUI，并可在任务等待操作/结束时收到 Android 通知。
 
 ## 它解决什么问题
 
@@ -26,6 +26,8 @@ DSH 本体 127.0.0.1:3080 (完全不动)
 
 本仓库是 **DSH 插件控制面**（随 DSH 进程加载）：`gw_gateway` 模型工具 + 侧栏扫码 UI + `/api/gw/*` 同源接口。
 这些接口在插件侧自动附加内部管理密钥，所以浏览器永远不需要持有该密钥。
+
+Host 插件另外观察 DSH 的顶层会话状态，生成任务进度与通知事件；网关用 SSE 提供给原生 Android WebView App。App 的会话 UI 直接加载同一个网关页面，不复制 DSH 的会话界面。
 
 ## 安装
 
@@ -139,6 +141,17 @@ DSH 启动完成（Web 服务就绪）后，插件探测 `127.0.0.1:3081`：
 `status` / `start` / `stop` / `restart` / `qr` / `devices` / `revoke`（`id` 或 `all:true`）/ `logs` /
 `keys` / `rotate-key` / `remote-list` / `remote-add` / `remote-remove` / `remote-use`。
 
+### 任务进度与会话通知
+
+网关面板新增「任务」Tab：显示等待你处理、运行中、最近完成/失败的会话，以及轮次、步骤、当前工具和最近通知。点击任务或通知会打开对应会话。
+
+- 等待审批、等待回答或等待处理时产生 `needs_input` 通知；会话从运行变为空闲（且已有 `turn/end`）时产生 `session_finished` 通知。
+- 用户主动停止、插件刚启动时的基线、子代理会话不会发通知；同一段等待只提醒一次。详见 [docs/notifications.md](docs/notifications.md)。
+- 事件由网关保存（最多 500 条 / 7 天）；`GET /__gw/notify/stream?after=<seq>` 用现有网页/设备 Cookie 鉴权并支持断线续传。
+- 原生 Android App 在 `apps/android/`。构建：`cd apps/android && ./gradlew :app:testDebugUnitTest :app:assembleDebug`，产物为 `apps/android/app/build/outputs/apk/debug/app-debug.apk`。
+- 首次使用在 App 里填网关地址或扫描现有配对二维码，登录后在菜单里选「开启后台通知」并允许系统通知权限。App 通过 `specialUse` 前台服务保持 SSE；点击通知会打开对应会话。
+- 通知权限、登录 Cookie、服务状态都可在 App 菜单中管理。网关侧撤销设备或会话后，已有通知流也会被断开。
+
 ## 安全模型
 
 **三种凭证，权限不同**
@@ -157,7 +170,9 @@ DSH 启动完成（Web 服务就绪）后，插件探测 `127.0.0.1:3081`：
 | `/__gw/status` | — | 公开只给最小字段（含 `authType` / `canManage` / `buildId`）；会话或内部密钥才给全量 |
 | 其它 `/__gw/*`、`/api/*`、页面、WebSocket | 无有效凭证 | 303 → 登录页 / API 401 |
 | 任意路径 | `gw_session` 或 `gw_device` | 可浏览（WebSocket 同样校验） |
-| 管理接口与 `/api/gw/*` | `gw_session` 或 `x-gw-admin` | 放行；`gw_device` → 403 |
+| 管理接口与 `/api/gw/*` | `gw_session` 或 `x-gw-admin` | 放行；例外：设备凭证可只读 `GET /api/gw/status` 与 `GET /api/gw/activity`，其余 `/api/gw/*` 仍 403 |
+| `GET /__gw/notify/snapshot`、`/__gw/notify/stream` | `gw_session` 或 `gw_device` | 只读任务/通知；流按 Cookie 复核，撤销后断开 |
+| `POST /__gw/notify/publish` | 仅回环 + `x-gw-admin` | Host 插件提交通知，远程 Cookie 一律 403 |
 | 改动型管理接口 | **额外要求** `Origin`/`Referer` 与本次请求同源，且带 `x-gw-request: 1` | 否则 403（HTML 表单无法设置自定义头 → 跨站 CSRF 失效） |
 
 - 客户端 IP 只用于展示与审计，**不参与鉴权**；只有 `GW_TRUSTED_PROXIES` 里的 peer 的
@@ -182,13 +197,25 @@ DSH 启动完成（Web 服务就绪）后，插件探测 `127.0.0.1:3081`：
 cd ~/.dsh/gateway && node gateway/selftest.mjs   # 或在仓库里 npm test
 ```
 
-`npm test` 跑三套零依赖自检：
+`npm test` 跑零依赖的 Node 自检；Android 的 JVM 单元测试另行运行：
 
 | 套件 | 断言数 | 覆盖 |
 |---|---|---|
-| `gateway/selftest.mjs` | 50 | 统一门禁、伪造转发头、三层限流、配对令牌重放、设备到期/撤销、会话落盘与跨重启、密钥轮换、设备只读、CSRF 头与同源、畸形 Cookie 不崩、登出清 DSH Cookie、日志 0600、WebSocket 门禁 |
-| `test/plugin-selftest.mjs` | 17 | 插件每个 `/api/gw/*` 都带内部密钥、同源 + 自定义头校验、`canManage` 判定 |
-| `test/client-render.mjs` | 5 | 三个 Tab 与「扫码设备只读」横幅能正常渲染 |
+| `gateway/selftest.mjs` | 65 | 原有门禁、配对、设备/会话、CSRF、WebSocket；新增任务快照发布、事件幂等、SSE 重放/实时推送、设备只读白名单、撤销断流 |
+| `test/plugin-selftest.mjs` | 19 | 插件 `/api/gw/*` 内部密钥、同源 + 自定义头、`canManage`、活动接口空结构 |
+| `test/client-render.mjs` | 7 | 四个 Tab、只读横幅、未读徽标、`dsh_session` 深链与 WebView 全局会话桥 |
+| `test/task-activity.test.mjs` | 13 | needs_input 去重/重新武装、完成/失败/停止/中止、短回合与等待输入边界、新运行重置 |
+| `test/notify-store.test.mjs` | 5 | seq/持久化/幂等、保留窗口、TTL、resync gap、数据收紧 |
+| `test/task-monitor.test.mjs` | 2 | 真实事件形态折叠、子代理过滤、发布、失败重试持久化 |
+
+Android：
+
+```bash
+cd apps/android
+./gradlew :app:testDebugUnitTest :app:assembleDebug
+```
+
+JVM 测试覆盖 URL/私网约束、网关 Cookie 过滤、事件解析和重连退避；APK 是本地 debug 签名，不触发任何发布流程。
 
 线上快速验收：
 
@@ -221,19 +248,26 @@ dsh-gateway-ctl/
 ├── cordis.patch.yml    # 往 profile 插入 gateway-ctl 行
 ├── lib/
 │   ├── index.js        # Host: gw_gateway 工具 + /api/gw/* 路由 + 内部密钥 + 启动自启 + 部署
-│   └── client.js       # Client: 侧栏入口 + 扫码/地址/设置三 Tab（设备指纹分组、密钥卡片）
+│   ├── task-activity.js # 纯任务状态机与通知事件
+│   ├── task-monitor.js  # 观察 DSH 会话、发布、通知 outbox 持久化
+│   └── client.js       # Client: 侧栏入口 + 扫码/地址/设置/任务四 Tab + 深链
 ├── gateway/
 │   ├── gateway.mjs     # 独立网关: 统一门禁 + 持久化凭证 + 设备到期 + 三层限流 + CSRF + DSH 代签
+│   ├── notify-store.mjs # 通知持久化、seq、去重、保留窗口
 │   ├── gw.sh           # 启停 / 口令(热加载+日志脱敏) / 密钥轮换 / 会话撤销 / build id
-│   └── selftest.mjs    # 零依赖自检 (50 条断言)
-└── test/
-    ├── plugin-selftest.mjs  # 插件 Host 路由自检 (内部密钥 + 同源 + canManage)
-    └── client-render.mjs    # 面板三 Tab + 只读态渲染自检
+│   └── selftest.mjs    # 零依赖自检 (65 条断言)
+├── test/
+│   ├── plugin-selftest.mjs  # 插件 Host 路由自检 (内部密钥 + 同源 + canManage)
+│   ├── client-render.mjs    # 面板四 Tab + 深链渲染自检
+│   └── task-activity.test.mjs / notify-store.test.mjs / task-monitor.test.mjs
+├── apps/android/        # 原生 Kotlin WebView App（首版只做 Android）
+└── docs/notifications.md # 数据契约、SSE 接口、App 使用方式和边界
 ```
 
-运行期目录 `~/.dsh/gateway/` 里由插件维护：`gateway.mjs` / `gw.sh`（自动部署）、`config.json`、
+运行期目录 `~/.dsh/gateway/` 里由插件维护：`gateway.mjs` / `notify-store.mjs` / `gw.sh`（自动部署）、`config.json`、
 `.gw_admin` / `.gw_password` / `sessions.json` / `devices.json`（凭证）、`remotes.json`（地址表）、
-`access.log`（审计）、`gateway.pid` / `tunnel.pid`、`plugin.log`（自启诊断）。
+`notifications.json`（通知事件，500 条/7 天）、`notify-outbox.json`（Host 未送达事件）、`access.log`（审计）、
+`gateway.pid` / `tunnel.pid`、`plugin.log`（自启诊断）。
 
 ## 已知限制
 
@@ -243,6 +277,7 @@ dsh-gateway-ctl/
   LaunchAgent（`dsh web` + `gw.sh start`）或用固定域名 + Cloudflare Tunnel 常驻服务
 - 配对二维码本质上是 bearer 链接（一次性、90 秒），截获即用；长期建议再叠 Cloudflare Access
 - `GW_BIND=0.0.0.0` 时局域网可达 3081（需要口令）；纯隧道场景可设 `GW_BIND=127.0.0.1`
+- Android 通知依赖用户手动开启的 `specialUse` 前台服务，不是 FCM 系统级推送：手机重启、强制停止或 OEM 清理后不会自动恢复；重新打开 App 会从保存的游标补收。首版不做 iOS、ACP/Codex 外部工作区和浏览器系统通知。
 - 网关自身不提供 TLS：FRP/NATFRP 直接暴露纯 HTTP 端口时，口令与会话 Cookie 会在公网明文传输；
   请用 CF Tunnel / VPS 反代做 TLS 终止，或开启 `GW_REQUIRE_HTTPS=1` 让非回环明文请求直接 426 拒绝
 - 扫码设备是**只读**凭证：要在手机上管理网关，请用网关口令登录（`/__gw/login`），而不是扫码

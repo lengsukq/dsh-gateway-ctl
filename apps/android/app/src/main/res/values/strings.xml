@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DSH 网关</string>
+    <string name="notification_channel_service">后台通知服务</string>
+    <string name="notification_channel_needs_action">需要你处理</string>
+    <string name="notification_channel_session_done">会话结束</string>
+    <string name="setup_title">连接 DSH 网关</string>
+    <string name="setup_hint">填写网关地址，或扫描电脑端网关面板的配对二维码。登录后复用同一个网关会话。</string>
+    <string name="server_url_hint">https://dsh.example.com</string>
+    <string name="menu">菜单</string>
+    <string name="open_gateway_login">打开网关登录页</string>
+    <string name="scan_pair_qr">扫描配对二维码</string>
+    <string name="cancel">取消</string>
+    <string name="setup_tip">提示：扫码会使用一次性配对令牌，设备凭证有效期更长。HTTPS 用于公网；明文 HTTP 只允许本机或局域网地址。</string>
+</resources>

@@ -131,6 +131,53 @@ function upgradeAttempt(port, headers) {
   });
 }
 
+async function openSse(port, pathname, cookie) {
+  const controller = new AbortController();
+  const response = await fetch(`http://127.0.0.1:${port}${pathname}`, {
+    headers: { cookie },
+    signal: controller.signal,
+  });
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let done = false;
+
+  async function next(timeoutMs = 4000) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const boundary = buffer.indexOf('\n\n');
+      if (boundary >= 0) {
+        const block = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        const event = { event: 'message', id: '', data: null };
+        const dataLines = [];
+        let hasFields = false;
+        for (const line of block.split('\n')) {
+          if (line.startsWith('event:')) { event.event = line.slice(6).trim(); hasFields = true; }
+          else if (line.startsWith('id:')) { event.id = line.slice(3).trim(); hasFields = true; }
+          else if (line.startsWith('data:')) { dataLines.push(line.slice(5).trimStart()); hasFields = true; }
+        }
+        if (!hasFields) continue;
+        if (event.event === 'retry') continue;
+        const text = dataLines.join('\n');
+        try { event.data = JSON.parse(text); } catch { event.data = text; }
+        return event;
+      }
+      if (done) return { done: true };
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error('SSE wait timeout');
+      const chunk = await Promise.race([
+        reader.read(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('SSE wait timeout')), remaining)),
+      ]);
+      if (chunk.done) { done = true; continue; }
+      buffer += decoder.decode(chunk.value, { stream: true });
+    }
+  }
+
+  return { response, next, close: () => controller.abort() };
+}
+
 function readJson(file, fallback = null) {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -253,7 +300,73 @@ try {
   const sessList = await call(port, 'GET', '/__gw/devices', { cookie: sessionCookie });
   check('口令会话访问设备管理 → 200', sessList.status === 200, String(sessList.status));
   const proxiedAsDevice = await call(port, 'GET', '/api/gw/status', { cookie: deviceCookie });
-  check('设备凭证访问 /api/gw/* → 403', proxiedAsDevice.status === 403, String(proxiedAsDevice.status));
+  check('设备凭证只读 /api/gw/status 放行', proxiedAsDevice.status === 200, String(proxiedAsDevice.status));
+  const activityAsDevice = await call(port, 'GET', '/api/gw/activity', { cookie: deviceCookie });
+  check('设备凭证只读 /api/gw/activity 放行', activityAsDevice.status === 200, String(activityAsDevice.status));
+  const controlAsDevice = await call(port, 'POST', '/api/gw/control', { cookie: deviceCookie, body: JSON.stringify({ action: 'status' }) });
+  check('设备凭证仍不能调用 /api/gw/* 管理 API', controlAsDevice.status === 403, String(controlAsDevice.status));
+
+  // 11b) 任务快照与通知流
+  const noAuthSnapshot = await call(port, 'GET', '/__gw/notify/snapshot');
+  check('通知快照要求登录', noAuthSnapshot.status === 401, String(noAuthSnapshot.status));
+  const sessionPublish = await call(port, 'POST', '/__gw/notify/publish', {
+    cookie: sessionCookie,
+    body: JSON.stringify({ events: [] }),
+  });
+  check('通知 publish 只允许回环管理员', sessionPublish.status === 403, String(sessionPublish.status));
+
+  const sampleTask = {
+    sessionId: 's-demo', title: '演示会话', workspace: 'project', state: 'needs_input',
+    pendingKinds: ['question'], turn: 2, step: 1, tool: 'bash',
+    startedAt: new Date(Date.now() - 2000).toISOString(), updatedAt: new Date().toISOString(),
+    outcome: null, finishedAt: null, ignored: 'must-not-reach-clients',
+  };
+  const sampleEvents = [
+    {
+      eventId: 'evt-1', kind: 'needs_input', pendingKinds: ['approval'],
+      sessionId: 's-demo', sessionTitle: '演示会话', workspace: 'project',
+      summary: '等待你批准操作', createdAt: new Date().toISOString(),
+    },
+    {
+      eventId: 'evt-2', kind: 'session_finished', outcome: 'completed',
+      sessionId: 's-other', sessionTitle: '另一个会话',
+      summary: '会话已完成', createdAt: new Date().toISOString(),
+    },
+  ];
+  const published = await call(port, 'POST', '/__gw/notify/publish', {
+    headers: admin,
+    body: JSON.stringify({ tasks: [sampleTask], events: sampleEvents }),
+  });
+  const publishedBody = JSON.parse(published.text);
+  check('管理员可发布任务快照与通知', published.status === 200 && publishedBody.ok === true && publishedBody.added === 2 && publishedBody.latestSeq === 2, published.text);
+  const duplicatePublish = await call(port, 'POST', '/__gw/notify/publish', {
+    headers: admin, body: JSON.stringify({ events: sampleEvents }),
+  });
+  const duplicateBody = JSON.parse(duplicatePublish.text);
+  check('相同 eventId 重试不会重复入库', duplicatePublish.status === 200 && duplicateBody.added === 0 && duplicateBody.duplicates === 2, duplicatePublish.text);
+
+  const snapshot = await call(port, 'GET', '/__gw/notify/snapshot', { cookie: sessionCookie });
+  const snapshotBody = JSON.parse(snapshot.text);
+  check('任务快照可按 Cookie 读取且字段被收紧', snapshot.status === 200 && snapshotBody.tasks.length === 1 && snapshotBody.tasks[0].sessionId === 's-demo' && snapshotBody.tasks[0].ignored === undefined, snapshot.text.slice(0, 300));
+  check('通知快照带 seq 与最近事件', snapshotBody.latestSeq === 2 && snapshotBody.events.length === 2 && snapshotBody.events[0].eventId === 'evt-2', snapshot.text.slice(0, 300));
+  check('任务快照新鲜度可判断', snapshotBody.tasksStale === false && typeof snapshotBody.tasksUpdatedAt === 'string', snapshot.text.slice(0, 300));
+  const snapshotAsDevice = await call(port, 'GET', '/__gw/notify/snapshot', { cookie: deviceCookie });
+  check('设备凭证可读取通知快照', snapshotAsDevice.status === 200, String(snapshotAsDevice.status));
+
+  const sse = await openSse(port, '/__gw/notify/stream?after=1', sessionCookie);
+  check('通知流返回 text/event-stream', sse.response.status === 200 && String(sse.response.headers.get('content-type')).startsWith('text/event-stream'), String(sse.response.status));
+  const replayed = await sse.next();
+  check('SSE 按 after 游标重放遗漏通知', replayed.event === 'notification' && replayed.data?.seq === 2 && replayed.data?.eventId === 'evt-2', JSON.stringify(replayed));
+  const liveEvent = {
+    eventId: 'evt-3', kind: 'session_finished', outcome: 'completed',
+    sessionId: 's-live', sessionTitle: '实时会话', summary: '会话已完成', createdAt: new Date().toISOString(),
+  };
+  const livePublish = await call(port, 'POST', '/__gw/notify/publish', { headers: admin, body: JSON.stringify({ events: [liveEvent] }) });
+  const livePublishedBody = JSON.parse(livePublish.text);
+  check('实时通知获得下一个 seq', livePublish.status === 200 && livePublishedBody.latestSeq === 3, livePublish.text);
+  const live = await sse.next();
+  check('SSE 实时推送新通知', live.event === 'notification' && live.data?.seq === 3 && live.data?.eventId === 'evt-3', JSON.stringify(live));
+  sse.close();
 
   // 12) 设备凭证到期 (服务端校验)
   const devicesFile = path.join(dir, 'devices.json');
@@ -271,10 +384,14 @@ try {
   const token2 = JSON.parse(pair2.text).token;
   const pair2Use = await call(port, 'GET', `/__gw/pair?t=${encodeURIComponent(token2)}`);
   const device2 = pickCookie(pair2Use.setCookies, 'gw_device');
+  const revokedStream = await openSse(port, '/__gw/notify/stream', device2);
   const revokeAll = await call(port, 'POST', '/__gw/devices/revoke', { headers: admin, body: JSON.stringify({ all: true }) });
   const device2Root = await call(port, 'GET', '/', { cookie: device2 });
   check('撤销全部设备 → revoked>0', revokeAll.status === 200 && JSON.parse(revokeAll.text).revoked >= 1, revokeAll.text);
   check('撤销后设备凭证立即失效', device2Root.status === 303, String(device2Root.status));
+  const revokedStreamEnd = await revokedStream.next();
+  revokedStream.close();
+  check('撤销设备会断开其通知流', revokedStreamEnd.done === true, JSON.stringify(revokedStreamEnd));
 
   // 14) 密钥轮换
   const rotate = await call(port, 'POST', '/__gw/admin/rotate-key', { headers: admin });

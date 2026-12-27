@@ -18,6 +18,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { NotificationStore } from './notify-store.mjs';
 
 const PORT = parseInt(process.env.GW_PORT || '3081', 10);
 const BIND_HOST = process.env.GW_BIND || '0.0.0.0';
@@ -33,6 +34,7 @@ const ACCESS_LOG_FILE = path.join(DIR, 'access.log');
 const DEVICES_FILE = path.join(DIR, 'devices.json');
 const SESSIONS_FILE = path.join(DIR, 'sessions.json');
 const REMOTES_FILE = path.join(DIR, 'remotes.json');
+const NOTIFICATIONS_FILE = path.join(DIR, 'notifications.json');
 const CRED_FILE = process.env.GW_CRED_FILE || path.join(os.homedir(), '.dsh', '.credentials.yaml');
 const COOKIE_NAME = 'gw_session';
 const DEVICE_COOKIE_NAME = 'gw_device';
@@ -43,8 +45,22 @@ const REQUIRE_HTTPS = ['1', 'true', 'yes', 'on'].includes(String(process.env.GW_
 const ADMIN_HEADER = 'x-gw-admin';
 const CSRF_HEADER = 'x-gw-request';
 const AUTH_HEADER = 'x-gw-auth';
+const NOTIFICATION_STREAM_HEARTBEAT_MS = 15_000;
+const NOTIFICATION_STREAM_REVALIDATE_MS = 30_000;
+const NOTIFICATION_STREAM_MAX = 32;
+const NOTIFICATION_STREAM_MAX_PER_CREDENTIAL = 8;
+const NOTIFICATION_STREAM_MAX_BUFFER_BYTES = 256 * 1024;
+const DEFAULT_NOTIFICATION_EVENT_LIMIT = 20;
+const TASK_STALE_AFTER_MS = 60_000;
+const NOTIFICATION_TASK_STATES = new Set(['running', 'needs_input', 'completed', 'failed', 'stopped']);
+const NOTIFICATION_TASK_OUTCOMES = new Set(['completed', 'error', 'max_tokens', 'blocked', 'interrupted', 'aborted']);
 
 fs.mkdirSync(DIR, { recursive: true });
+
+const notificationStore = new NotificationStore({ file: NOTIFICATIONS_FILE });
+const notificationStreams = new Set();
+let notificationTasks = [];
+let notificationTasksUpdatedAtMs = 0;
 
 // 审计日志含来源 IP / 路径, 只允许本用户读取
 try {
@@ -951,6 +967,173 @@ function credentialType(req) {
   return sessionState(req);
 }
 
+// ---- Task / notification feed -------------------------------------------------
+// Host plugins publish dissection of their live task state here through the
+// loopback-only admin key. Notifications are durable and cursor-addressable;
+// the unordered task snapshot is intentionally memory-only and marked stale if
+// the Host stops refreshing it.
+
+function notificationText(value, maxLength) {
+  return String(value ?? '').replace(/\s+/gu, ' ').trim().slice(0, maxLength);
+}
+
+function notificationIso(value) {
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+}
+
+function normalizeNotificationTask(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const sessionId = notificationText(raw.sessionId, 256);
+  const state = String(raw.state || '');
+  if (!sessionId || !NOTIFICATION_TASK_STATES.has(state)) return null;
+  const pendingKinds = Array.isArray(raw.pendingKinds)
+    ? [...new Set(raw.pendingKinds.filter((kind) => kind === 'approval' || kind === 'question' || kind === 'other'))].sort()
+    : [];
+  return {
+    sessionId,
+    title: notificationText(raw.title, 200),
+    workspace: notificationText(raw.workspace, 200),
+    state,
+    pendingKinds,
+    turn: Number.isSafeInteger(raw.turn) ? raw.turn : null,
+    step: Number.isSafeInteger(raw.step) ? raw.step : null,
+    tool: typeof raw.tool === 'string' ? notificationText(raw.tool, 80) : null,
+    startedAt: notificationIso(raw.startedAt),
+    updatedAt: notificationIso(raw.updatedAt),
+    outcome: NOTIFICATION_TASK_OUTCOMES.has(raw.outcome) ? raw.outcome : null,
+    finishedAt: notificationIso(raw.finishedAt),
+  };
+}
+
+function normalizeNotificationTasks(value) {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 50).map(normalizeNotificationTask).filter(Boolean);
+}
+
+function notificationTaskSnapshot(nowMs = Date.now()) {
+  return {
+    tasks: notificationTasks,
+    tasksUpdatedAt: notificationTasksUpdatedAtMs ? new Date(notificationTasksUpdatedAtMs).toISOString() : null,
+    tasksStale: notificationTasksUpdatedAtMs === 0 || nowMs - notificationTasksUpdatedAtMs > TASK_STALE_AFTER_MS,
+  };
+}
+
+function notificationStreamCredentialKey(req) {
+  const cookies = parseCookies(req);
+  if (cookies[COOKIE_NAME]) return `s:${hashToken(cookies[COOKIE_NAME]).slice(0, 16)}`;
+  if (cookies[DEVICE_COOKIE_NAME]) return `d:${hashToken(cookies[DEVICE_COOKIE_NAME]).slice(0, 16)}`;
+  if (req.headers[ADMIN_HEADER]) return `a:${hashToken(String(req.headers[ADMIN_HEADER])).slice(0, 16)}`;
+  return `ip:${getClientIp(req)}`;
+}
+
+function notificationStreamStillAuthorized(stream) {
+  if (stream.authType === 'admin') return isAdminRequest(stream.req);
+  return credentialType(stream.req) !== null;
+}
+
+function closeNotificationStream(stream) {
+  if (!stream || stream.closed) return;
+  stream.closed = true;
+  clearInterval(stream.heartbeat);
+  clearInterval(stream.revalidate);
+  notificationStreams.delete(stream);
+  try {
+    stream.revalidateOff?.();
+    if (!stream.res.writableEnded) stream.res.end();
+  } catch {
+    /* the peer may have already closed */
+  }
+}
+
+function revalidateNotificationStreams() {
+  for (const stream of [...notificationStreams]) {
+    if (!notificationStreamStillAuthorized(stream)) closeNotificationStream(stream);
+  }
+}
+
+function writeSseEvent(res, eventName, data, id) {
+  const lines = [];
+  if (id !== undefined && id !== null) lines.push(`id: ${id}`);
+  if (eventName) lines.push(`event: ${eventName}`);
+  for (const line of JSON.stringify(data).split(/\r?\n/u)) lines.push(`data: ${line}`);
+  return res.write(`${lines.join('\n')}\n\n`);
+}
+
+function broadcastNotificationEvents(events) {
+  if (!Array.isArray(events) || events.length === 0) return;
+  for (const stream of [...notificationStreams]) {
+    if (stream.closed) continue;
+    if (stream.res.writableLength > NOTIFICATION_STREAM_MAX_BUFFER_BYTES) {
+      closeNotificationStream(stream);
+      continue;
+    }
+    for (const event of events) {
+      if (stream.closed) break;
+      writeSseEvent(stream.res, 'notification', event, event.seq);
+    }
+  }
+}
+
+function openNotificationStream(req, res, url, clientIp, authType) {
+  if (notificationStreams.size >= NOTIFICATION_STREAM_MAX) {
+    sendJson(res, 429, { ok: false, error: 'too many notification streams' });
+    return;
+  }
+  const credentialKey = notificationStreamCredentialKey(req);
+  let sameCredential = 0;
+  for (const stream of notificationStreams) if (stream.credentialKey === credentialKey) sameCredential += 1;
+  if (sameCredential >= NOTIFICATION_STREAM_MAX_PER_CREDENTIAL) {
+    sendJson(res, 429, { ok: false, error: 'too many notification streams for this credential' });
+    return;
+  }
+  const afterRaw = url.searchParams.get('after');
+  let after;
+  if (afterRaw === null) {
+    after = notificationStore.latestSeq();
+  } else {
+    const parsed = Number(afterRaw);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      sendJson(res, 400, { ok: false, error: 'after must be a non-negative integer' });
+      return;
+    }
+    after = parsed;
+  }
+  const initial = notificationStore.after(after);
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-store, no-transform',
+    'connection': 'keep-alive',
+    'x-accel-buffering': 'no',
+    'x-content-type-options': 'nosniff',
+  });
+  res.flushHeaders?.();
+  const stream = {
+    req, res, credentialKey, authType, clientIp, closed: false,
+    heartbeat: null, revalidate: null, revalidateOff: null,
+  };
+  notificationStreams.add(stream);
+  req.on('close', () => closeNotificationStream(stream));
+  res.on('error', () => closeNotificationStream(stream));
+  stream.heartbeat = setInterval(() => {
+    if (stream.res.writableEnded) { closeNotificationStream(stream); return; }
+    try { stream.res.write(': keepalive\n\n'); } catch { closeNotificationStream(stream); }
+  }, NOTIFICATION_STREAM_HEARTBEAT_MS);
+  stream.revalidate = setInterval(() => {
+    if (!notificationStreamStillAuthorized(stream)) closeNotificationStream(stream);
+  }, NOTIFICATION_STREAM_REVALIDATE_MS);
+  stream.heartbeat.unref?.();
+  stream.revalidate.unref?.();
+  appendAccessLog({ ip: clientIp, method: 'GET', path: '/__gw/notify/stream', status: 'NOTIFY_STREAM', ua: req.headers['user-agent'] || '', note: `after=${after}` });
+  res.write('retry: 3000\n\n');
+  if (initial.gap) {
+    writeSseEvent(res, 'resync', { latestSeq: initial.latestSeq, oldestSeq: initial.oldestSeq });
+    closeNotificationStream(stream);
+    return;
+  }
+  for (const event of initial.events) writeSseEvent(res, 'notification', event, event.seq);
+}
+
 
 function wantsJson(req) {
   if (req.url && req.url.startsWith('/api')) return true;
@@ -1542,6 +1725,79 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ==========================================
+    // 任务进度 / 会话通知 (Cookie 鉴权, 由原生 APK 的登录态复用)
+    // ==========================================
+    if (url.pathname === '/__gw/notify/publish') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'POST only' });
+        return;
+      }
+      if (authType !== 'admin') {
+        sendJson(res, 403, { ok: false, error: 'loopback admin credential required' });
+        return;
+      }
+      let payload;
+      try {
+        payload = JSON.parse(await readBody(req, 512 * 1024));
+      } catch {
+        sendJson(res, 400, { ok: false, error: 'invalid JSON body' });
+        return;
+      }
+      if (Array.isArray(payload?.tasks)) {
+        notificationTasks = normalizeNotificationTasks(payload.tasks);
+        notificationTasksUpdatedAtMs = Date.now();
+      }
+      const published = notificationStore.publish(payload?.events);
+      broadcastNotificationEvents(published.events);
+      sendJson(res, 200, {
+        ok: true,
+        added: published.added,
+        duplicates: published.duplicates,
+        latestSeq: published.latestSeq,
+        tasks: notificationTasks.length,
+      });
+      return;
+    }
+
+    if (url.pathname === '/__gw/notify/snapshot') {
+      if (req.method !== 'GET') {
+        sendJson(res, 405, { ok: false, error: 'GET only' });
+        return;
+      }
+      if (!authed) {
+        sendJson(res, 401, { ok: false, error: 'notification authentication required' });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        latestSeq: notificationStore.latestSeq(),
+        oldestSeq: notificationStore.events[0]?.seq ?? null,
+        events: notificationStore.recent(DEFAULT_NOTIFICATION_EVENT_LIMIT),
+        ...notificationTaskSnapshot(),
+        generatedAt: new Date().toISOString(),
+      });
+      return;
+    }
+
+    if (url.pathname === '/__gw/notify/stream') {
+      if (req.method !== 'GET') {
+        sendJson(res, 405, { ok: false, error: 'GET only' });
+        return;
+      }
+      if (!authed) {
+        sendJson(res, 401, { ok: false, error: 'notification authentication required' });
+        return;
+      }
+      openNotificationStream(req, res, url, clientIp, authType);
+      return;
+    }
+
+    if (url.pathname.startsWith('/__gw/notify/')) {
+      sendJson(res, 404, { ok: false, error: 'not found' });
+      return;
+    }
+
+    // ==========================================
     // 公开端点 1: 一次性 Pairing Token 消费 (扫码配对)
     // 令牌是唯一可免输口令的凭证: 由已登录所有者签发, 一次性, 防重放
     // ==========================================
@@ -1663,7 +1919,10 @@ const server = http.createServer(async (req, res) => {
           revoked = 1;
         }
       }
-      if (revoked > 0) saveDevices(devices);
+      if (revoked > 0) {
+        saveDevices(devices);
+        revalidateNotificationStreams();
+      }
       appendAccessLog({ ip: clientIp, method: 'POST', path: '/__gw/devices/revoke', status: 'DEVICE_REVOKED', ua, note: `revoked ${revoked} device(s)` });
       sendJson(res, 200, { ok: true, revoked });
       return;
@@ -1763,6 +2022,7 @@ const server = http.createServer(async (req, res) => {
         }
         if (devicesRevoked > 0) saveDevices(devices);
       }
+      revalidateNotificationStreams();
       appendAccessLog({
         ip: clientIp,
         method: 'POST',
@@ -1843,6 +2103,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       rotateAdminKey();
+      revalidateNotificationStreams();
       appendAccessLog({ ip: clientIp, method: 'POST', path: '/__gw/admin/rotate-key', status: 'KEY_ROTATED', ua });
       sendJson(res, 200, { ok: true, rotatedAt: new Date().toISOString() });
       return;
@@ -1883,6 +2144,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const revoked = revokeAllSessions();
+      revalidateNotificationStreams();
       appendAccessLog({ ip: clientIp, method: 'POST', path: '/__gw/admin/revoke-sessions', status: 'SESSIONS_REVOKED', ua, note: `revoked ${revoked} session(s)` });
       sendJson(res, 200, { ok: true, revoked });
       return;
@@ -1962,8 +2224,12 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // 管理面与浏览面分离: 插件控制面 (/api/gw/*) 只允许管理员级凭证
-    if (url.pathname.startsWith('/api/gw/') && !canManage) {
+    // 管理面与浏览面分离: 插件控制面 (/api/gw/*) 只允许管理员级凭证。
+    // 任务面板只需要只读 GET; 它们与设备本来就能看到的 DSH 页面内容同级。
+    const deviceReadableGwApi = authType === 'device'
+      && req.method === 'GET'
+      && (url.pathname === '/api/gw/status' || url.pathname === '/api/gw/activity');
+    if (url.pathname.startsWith('/api/gw/') && !canManage && !deviceReadableGwApi) {
       appendAccessLog({ ip: clientIp, method: req.method, path: url.pathname, status: 'DENIED', ua, note: 'device credential on plugin control plane' });
       sendJson(res, 403, { ok: false, error: 'password required', need: 'session', login: '/__gw/login' });
       return;
@@ -2018,4 +2284,7 @@ process.on('unhandledRejection', (reason) => {
   console.error('[gw-security] unhandledRejection (kept alive):', reason);
   appendAccessLog({ ip: 'internal', method: '-', path: '-', status: 'UNHANDLED_REJECTION', ua: '', note: String((reason && reason.message) || reason).slice(0, 200) });
 });
-process.on('SIGTERM', () => server.close(() => process.exit(0)));
+process.on('SIGTERM', () => {
+  for (const stream of [...notificationStreams]) closeNotificationStream(stream);
+  server.close(() => process.exit(0));
+});

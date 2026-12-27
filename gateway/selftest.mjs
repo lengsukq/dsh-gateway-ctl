@@ -321,13 +321,42 @@ try {
 
   // 11) 配对令牌: 创建 → 消费 → 重放
   const pairCreate = await call(port, 'POST', '/__gw/pair/create', { headers: admin });
-  const pairToken = JSON.parse(pairCreate.text).token;
+  const pairCreated = JSON.parse(pairCreate.text);
+  const pairToken = pairCreated.token;
   const pairUse = await call(port, 'GET', `/__gw/pair?t=${encodeURIComponent(pairToken)}`);
   const deviceCookie = pickCookie(pairUse.setCookies, 'gw_device');
   const pairReplay = await call(port, 'GET', `/__gw/pair?t=${encodeURIComponent(pairToken)}`);
   check('配对令牌签发 (POST + 密钥)', pairCreate.status === 200 && typeof pairToken === 'string' && pairToken.length >= 32, pairCreate.text);
   check('扫码消费 → 303 / 并种设备凭证', pairUse.status === 303 && pairUse.headers.get('location') === '/' && deviceCookie.startsWith('gw_device='), `${pairUse.status} ${deviceCookie.slice(0, 20)}`);
   check('配对令牌重放 → 400', pairReplay.status === 400, String(pairReplay.status));
+  const pairStatus = await call(port, 'GET', `/__gw/pair/status?id=${encodeURIComponent(pairCreated.pairId || '')}`, { headers: admin });
+  const pairStatusBody = JSON.parse(pairStatus.text);
+  check('配对回执确认设备与有效期', pairStatus.status === 200 && pairStatusBody.status === 'paired' && typeof pairStatusBody.device?.id === 'string' && typeof pairStatusBody.device?.expiresAt === 'string', pairStatus.text);
+  const pairCancelled = await call(port, 'POST', '/__gw/pair/create', { headers: admin });
+  const pairCancelledBody = JSON.parse(pairCancelled.text);
+  const pairCancel = await call(port, 'POST', '/__gw/pair/cancel', { headers: admin, body: JSON.stringify({ pairId: pairCancelledBody.pairId }) });
+  const cancelledUse = await call(port, 'GET', `/__gw/pair?t=${encodeURIComponent(pairCancelledBody.token || '')}`);
+  check('作废二维码立即失效', JSON.parse(pairCancel.text).status === 'cancelled' && cancelledUse.status === 400, `${pairCancel.text} / ${cancelledUse.status}`);
+  check('配对记录要求管理凭证', (await call(port, 'GET', `/__gw/pair/status?id=${encodeURIComponent(pairCreated.pairId || '')}`)).status === 403);
+  const accessDevice = await call(port, 'GET', '/__gw/access', { cookie: deviceCookie });
+  const accessDeviceBody = JSON.parse(accessDevice.text);
+  check('连接摘要识别扫码设备且不返回凭证', accessDevice.status === 200 && accessDeviceBody.canManage === false && accessDeviceBody.device?.id === pairStatusBody.device?.id && !accessDevice.text.includes(deviceCookie.split('=')[1]), accessDevice.text.slice(0, 300));
+  check('连接摘要要求登录且报告上游', (await call(port, 'GET', '/__gw/access')).status === 401 && accessDeviceBody.health?.upstream === 'up', accessDevice.text.slice(0, 200));
+  const renameDevice = await call(port, 'POST', '/__gw/devices/update', { headers: admin, body: JSON.stringify({ deviceId: pairStatusBody.device?.id, label: '我的随身设备' }) });
+  const listedRenamed = await call(port, 'GET', '/__gw/devices', { headers: admin });
+  check('设备备注只改标签并可读回', renameDevice.status === 200 && JSON.parse(renameDevice.text).device?.label === '我的随身设备' && JSON.parse(listedRenamed.text).devices.some((d) => d.id === pairStatusBody.device?.id && d.label === '我的随身设备'), renameDevice.text);
+
+  const ping = await call(port, 'HEAD', '/__gw/ping');
+  check('公开 HEAD ping → 204', ping.status === 204 && !ping.text && ping.headers.get('cache-control') === 'no-store', String(ping.status));
+  check('GET ping → 405', (await call(port, 'GET', '/__gw/ping')).status === 405);
+  const emptyRemotes = await call(port, 'GET', '/__gw/remotes', { cookie: sessionCookie });
+  check('未配置地址时返回空列表', emptyRemotes.status === 200 && emptyRemotes.text === JSON.stringify({ remotes: [] }), emptyRemotes.text);
+  const address = { baseUrl: 'https://gateway.example.org', label: '测试' };
+  fs.writeFileSync(path.join(dir, 'remotes.json'), JSON.stringify({ remotes: [{ ...address, id: 'private' }] }));
+  check('无凭证 remotes → 401', (await call(port, 'GET', '/__gw/remotes')).status === 401);
+  check('POST remotes → 405', (await call(port, 'POST', '/__gw/remotes', { cookie: deviceCookie })).status === 405);
+  const deviceRemotes = await call(port, 'GET', '/__gw/remotes', { cookie: deviceCookie });
+  check('设备凭证只获取地址和标签', deviceRemotes.status === 200 && deviceRemotes.text === JSON.stringify({ remotes: [address] }), deviceRemotes.text);
 
   const deviceRoot = await call(port, 'GET', '/', { cookie: deviceCookie });
   check('设备凭证放行页面', deviceRoot.status === 200, String(deviceRoot.status));
@@ -394,9 +423,17 @@ try {
   const snapshotBody = JSON.parse(snapshot.text);
   check('任务快照可按 Cookie 读取且字段被收紧', snapshot.status === 200 && snapshotBody.tasks.length === 1 && snapshotBody.tasks[0].sessionId === 's-demo' && snapshotBody.tasks[0].ignored === undefined && snapshotBody.tasks[0].lastReply === '已修复通知标题。', snapshot.text.slice(0, 300));
   check('通知快照带 seq 与最近事件', snapshotBody.latestSeq === 2 && snapshotBody.events.length === 2 && snapshotBody.events[0].eventId === 'evt-2' && snapshotBody.events[0].lastReply === '验证已通过，并补充了回归测试。', snapshot.text.slice(0, 300));
-  check('任务快照新鲜度可判断', snapshotBody.tasksStale === false && typeof snapshotBody.tasksUpdatedAt === 'string', snapshot.text.slice(0, 300));
+  check('任务快照新鲜度可判断', snapshotBody.tasksStale === false && typeof snapshotBody.tasksUpdatedAt === 'string' && snapshotBody.freshness?.state === 'live', snapshot.text.slice(0, 300));
   const snapshotAsDevice = await call(port, 'GET', '/__gw/notify/snapshot', { cookie: deviceCookie });
   check('设备凭证可读取通知快照', snapshotAsDevice.status === 200, String(snapshotAsDevice.status));
+  const markRead = await call(port, 'POST', '/__gw/notify/read', { cookie: deviceCookie, body: JSON.stringify({ eventIds: ['evt-2'] }) });
+  const readAfter = await call(port, 'GET', '/__gw/notify/snapshot', { cookie: deviceCookie });
+  const readAsSession = await call(port, 'GET', '/__gw/notify/snapshot', { cookie: sessionCookie });
+  check('已读只属于当前凭证并持久化接口结果', markRead.status === 200 && JSON.parse(readAfter.text).readEventIds.includes('evt-2') && !JSON.parse(readAsSession.text).readEventIds.includes('evt-2'), `${markRead.text} / ${readAfter.text.slice(0, 150)}`);
+  check('已读接口拒绝未登录与跨站请求', (await call(port, 'POST', '/__gw/notify/read', { body: '{}' })).status === 401 && (await call(port, 'POST', '/__gw/notify/read', { cookie: deviceCookie, body: JSON.stringify({ all: true }), noCsrf: true })).status === 403);
+  const hostRead = await call(port, 'POST', '/__gw/notify/read', { cookie: sessionCookie, headers: admin, body: JSON.stringify({ eventIds: ['evt-1'] }) });
+  const readWithCookie = await call(port, 'GET', '/__gw/notify/snapshot', { cookie: sessionCookie });
+  check('宿主代读保留真实浏览器凭证的已读位置', hostRead.status === 200 && JSON.parse(readWithCookie.text).readEventIds.includes('evt-1'), hostRead.text);
 
   const sse = await openSse(port, '/__gw/notify/stream?after=1', sessionCookie);
   check('通知流返回 text/event-stream', sse.response.status === 200 && String(sse.response.headers.get('content-type')).startsWith('text/event-stream'), String(sse.response.status));

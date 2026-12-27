@@ -70,7 +70,12 @@ const gateway = http.createServer((req, res) => {
   }
   if (!guard()) return;
   if (req.url === '/__gw/devices') { send(200, { ok: true, devices: [{ id: 'dev_1', name: 'iPhone · Safari', status: 'active', expiresAt: '2027-09-22T00:00:00.000Z' }] }); return; }
-  if (req.url === '/__gw/pair/create') { send(200, { ok: true, token: 'tok-abcdefghijklmnopqrstuvwxyz', expiresAt: Date.now() + 90000, ttlSeconds: 90 }); return; }
+  if (req.url === '/__gw/pair/create') { send(200, { ok: true, pairId: 'pair_test', token: 'tok-abcdefghijklmnopqrstuvwxyz', expiresAt: Date.now() + 90000, ttlSeconds: 90 }); return; }
+  if (req.url.startsWith('/__gw/pair/status')) { send(200, { ok: true, pairId: 'pair_test', status: 'paired', device: { id: 'dev_1', name: 'Android', expiresAt: '2027-09-22T00:00:00.000Z' } }); return; }
+  if (req.url === '/__gw/pair/cancel') { send(200, { ok: true, pairId: 'pair_test', status: 'cancelled' }); return; }
+  if (req.url === '/__gw/notify/snapshot') { send(200, { ok: true, tasks: [], events: [], latestSeq: 0, readEventIds: [], freshness: { state: 'live', observedAt: new Date().toISOString() } }); return; }
+  if (req.url === '/__gw/notify/read') { send(200, { ok: true, readEventIds: ['evt_1'] }); return; }
+  if (req.url === '/__gw/devices/update') { send(200, { ok: true, device: { id: 'dev_1', label: '我的手机' } }); return; }
   if (req.url === '/__gw/admin/keys') { send(200, { ok: true, admin: { exists: true, ageDays: 0 }, sessions: { count: 1 }, devices: { active: 12 } }); return; }
   if (req.url === '/__gw/logs') { send(200, { ok: true, logs: [] }); return; }
   if (req.url === '/__gw/devices/revoke') { send(200, { ok: true, revoked: 1 }); return; }
@@ -161,7 +166,15 @@ try {
   check('/api/gw/devices 通过内部密钥认证', devices.status === 200 && Array.isArray(devices.body.devices), devices.raw);
 
   const pair = await callRoute('/api/gw/pair/create', { method: 'POST' });
-  check('/api/gw/pair/create 通过内部密钥认证', pair.status === 200 && typeof pair.body.token === 'string', pair.raw);
+  check('/api/gw/pair/create 通过内部密钥认证', pair.status === 200 && typeof pair.body.token === 'string' && pair.body.pairId === 'pair_test', pair.raw);
+  const pairStatus = await callRoute('/api/gw/pair/status');
+  check('/api/gw/pair/status 返回配对回执', pairStatus.status === 200 && pairStatus.body.status === 'paired', pairStatus.raw);
+  const pairCancel = await callRoute('/api/gw/pair/cancel', { method: 'POST', body: { pairId: 'pair_test' } });
+  check('/api/gw/pair/cancel 通过改动校验', pairCancel.status === 200 && pairCancel.body.status === 'cancelled', pairCancel.raw);
+  const read = await callRoute('/api/gw/notify/read', { method: 'POST', body: { eventIds: ['evt_1'] } });
+  check('/api/gw/notify/read 只转发已读状态', read.status === 200 && read.body.readEventIds.includes('evt_1'), read.raw);
+  const rename = await callRoute('/api/gw/devices/update', { method: 'POST', body: { deviceId: 'dev_1', label: '我的手机' } });
+  check('/api/gw/devices/update 转发备注', rename.status === 200 && rename.body.device.label === '我的手机', rename.raw);
 
   const configCross = await callRoute('/api/gw/config', {
     method: 'POST',

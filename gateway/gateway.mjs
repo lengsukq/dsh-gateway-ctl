@@ -35,6 +35,8 @@ const DEVICES_FILE = path.join(DIR, 'devices.json');
 const SESSIONS_FILE = path.join(DIR, 'sessions.json');
 const REMOTES_FILE = path.join(DIR, 'remotes.json');
 const NOTIFICATIONS_FILE = path.join(DIR, 'notifications.json');
+const NOTIFY_READS_FILE = path.join(DIR, 'notify-reads.json');
+const NOTIFY_TASKS_CACHE_FILE = path.join(DIR, 'notify-tasks-cache.json');
 const CRED_FILE = process.env.GW_CRED_FILE || path.join(os.homedir(), '.dsh', '.credentials.yaml');
 const COOKIE_NAME = 'gw_session';
 const DEVICE_COOKIE_NAME = 'gw_device';
@@ -61,6 +63,11 @@ const notificationStore = new NotificationStore({ file: NOTIFICATIONS_FILE });
 const notificationStreams = new Set();
 let notificationTasks = [];
 let notificationTasksUpdatedAtMs = 0;
+let lastNotificationTasksJson = '';
+let notificationReads = new Map();
+let notificationReadsDirty = false;
+loadNotificationReads();
+loadNotificationTaskCache();
 
 // 审计日志含来源 IP / 路径, 只允许本用户读取
 try {
@@ -353,23 +360,49 @@ function hashToken(tok) {
 // ---- 一次性配对令牌 (Pairing Token) 管理 ----
 // key: pairToken (base64url) -> { createdAt, expiresAt, used }
 const pairingTokens = new Map();
+const pairingAttempts = new Map();
 const MAX_PAIRING_TOKENS = 8;
+const MAX_PAIRING_ATTEMPTS = 24;
+
+function expirePairingAttempts(now = Date.now()) {
+  for (const attempt of pairingAttempts.values()) {
+    if (attempt.status === 'pending' && attempt.expiresAt <= now) attempt.status = 'expired';
+  }
+}
 
 function createPairingToken() {
   const token = crypto.randomBytes(32).toString('base64url');
+  const pairId = 'pair_' + crypto.randomBytes(12).toString('base64url');
   const now = Date.now();
+  expirePairingAttempts(now);
+  // 一次只保留一个有效入口，重新生成或作废后旧码立刻不能再用。
+  for (const [existingToken, existing] of pairingTokens) {
+    pairingTokens.delete(existingToken);
+    const prior = pairingAttempts.get(existing.pairId);
+    if (prior && prior.status === 'pending') prior.status = 'superseded';
+  }
   const record = {
+    pairId,
     token,
     createdAt: now,
     expiresAt: now + pairTtlMs(),
     used: false,
   };
   pairingTokens.set(token, record);
+  pairingAttempts.set(pairId, {
+    id: pairId, token, status: 'pending',
+    createdAt: now, expiresAt: record.expiresAt, deviceId: null,
+  });
   // 未消费令牌上限, 避免长期运行堆积
   while (pairingTokens.size > MAX_PAIRING_TOKENS) {
     const oldest = pairingTokens.keys().next();
     if (oldest.done) break;
     pairingTokens.delete(oldest.value);
+  }
+  while (pairingAttempts.size > MAX_PAIRING_ATTEMPTS) {
+    const oldest = pairingAttempts.keys().next();
+    if (oldest.done) break;
+    pairingAttempts.delete(oldest.value);
   }
   return record;
 }
@@ -381,12 +414,46 @@ function consumePairingToken(token) {
   const now = Date.now();
   if (record.used || record.expiresAt <= now) {
     pairingTokens.delete(token);
+    const attempt = pairingAttempts.get(record.pairId);
+    if (attempt && attempt.status === 'pending') attempt.status = 'expired';
     return null;
   }
   // 消费即标记作废
   record.used = true;
   pairingTokens.delete(token);
+  const attempt = pairingAttempts.get(record.pairId);
+  if (attempt) attempt.status = 'consumed';
   return record;
+}
+
+function cancelPairingAttempt(pairId) {
+  const attempt = pairingAttempts.get(pairId);
+  if (!attempt) return null;
+  expirePairingAttempts();
+  if (attempt.status === 'pending') {
+    attempt.status = 'cancelled';
+    pairingTokens.delete(attempt.token);
+  }
+  return attempt;
+}
+
+function pairingAttemptView(pairId) {
+  expirePairingAttempts();
+  const attempt = pairingAttempts.get(pairId);
+  if (!attempt) return null;
+  const device = attempt.deviceId ? loadDevices().find((item) => item.id === attempt.deviceId) : null;
+  return {
+    ok: true,
+    pairId: attempt.id,
+    status: attempt.status === 'consumed' ? 'paired' : attempt.status,
+    expiresAt: new Date(attempt.expiresAt).toISOString(),
+    device: device ? {
+      id: device.id,
+      name: device.name,
+      label: device.label || '',
+      expiresAt: device.expiresAt,
+    } : null,
+  };
 }
 
 setInterval(() => {
@@ -977,6 +1044,31 @@ function notificationText(value, maxLength) {
   return String(value ?? '').replace(/\s+/gu, ' ').trim().slice(0, maxLength);
 }
 
+function upstreamReachable(timeoutMs = 1600) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const request = http.get({
+      host: UP_HOST,
+      port: UP_PORT,
+      path: '/',
+      headers: { accept: '*' },
+    }, (response) => {
+      response.resume();
+      finish(response.statusCode >= 200 && response.statusCode < 600);
+    });
+    request.setTimeout(timeoutMs, () => {
+      request.destroy();
+      finish(false);
+    });
+    request.on('error', () => finish(false));
+  });
+}
+
 function notificationIso(value) {
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
@@ -1013,11 +1105,106 @@ function normalizeNotificationTasks(value) {
 }
 
 function notificationTaskSnapshot(nowMs = Date.now()) {
+  const observedAt = notificationTasksUpdatedAtMs ? new Date(notificationTasksUpdatedAtMs).toISOString() : null;
+  const stale = notificationTasksUpdatedAtMs === 0 || nowMs - notificationTasksUpdatedAtMs > TASK_STALE_AFTER_MS;
   return {
     tasks: notificationTasks,
-    tasksUpdatedAt: notificationTasksUpdatedAtMs ? new Date(notificationTasksUpdatedAtMs).toISOString() : null,
-    tasksStale: notificationTasksUpdatedAtMs === 0 || nowMs - notificationTasksUpdatedAtMs > TASK_STALE_AFTER_MS,
+    tasksUpdatedAt: observedAt,
+    tasksStale: stale,
+    freshness: {
+      state: notificationTasksUpdatedAtMs === 0 ? 'unavailable' : stale ? 'stale' : 'live',
+      observedAt,
+      receivedAt: observedAt,
+      reason: notificationTasksUpdatedAtMs === 0 ? 'host_not_reporting' : stale ? 'heartbeat_overdue' : null,
+    },
   };
+}
+
+function loadNotificationTaskCache() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(NOTIFY_TASKS_CACHE_FILE, 'utf8'));
+    if (!parsed || !Array.isArray(parsed.tasks)) return;
+    notificationTasks = normalizeNotificationTasks(parsed.tasks);
+    notificationTasksUpdatedAtMs = Number.isFinite(Date.parse(parsed.receivedAt)) ? Date.parse(parsed.receivedAt) : 0;
+    lastNotificationTasksJson = JSON.stringify(notificationTasks);
+  } catch (error) {
+    if (error && error.code !== 'ENOENT') console.warn('[gw-notify] task cache unreadable, starting unavailable:', error.message);
+  }
+}
+
+function persistNotificationTaskCache() {
+  try {
+    writeSecretAtomic(NOTIFY_TASKS_CACHE_FILE, JSON.stringify({
+      version: 1,
+      receivedAt: notificationTasksUpdatedAtMs ? new Date(notificationTasksUpdatedAtMs).toISOString() : null,
+      tasks: notificationTasks,
+    }) + '\n');
+  } catch (error) {
+    console.error('[gw-notify] could not persist task cache:', (error && error.message) || error);
+  }
+}
+
+function loadNotificationReads() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(NOTIFY_READS_FILE, 'utf8'));
+    if (parsed?.version !== 1 || !parsed.readers || typeof parsed.readers !== 'object') return;
+    for (const [key, ids] of Object.entries(parsed.readers).slice(-256)) {
+      if (!key || !Array.isArray(ids)) continue;
+      notificationReads.set(key, [...new Set(ids.filter((id) => typeof id === 'string').slice(-500))]);
+    }
+  } catch (error) {
+    if (error && error.code !== 'ENOENT') console.warn('[gw-notify] read receipts unreadable, starting empty:', error.message);
+  }
+}
+
+function persistNotificationReads() {
+  notificationReadsDirty = false;
+  try {
+    writeSecretAtomic(NOTIFY_READS_FILE, JSON.stringify({
+      version: 1,
+      readers: Object.fromEntries(notificationReads),
+    }) + '\n');
+  } catch (error) {
+    console.error('[gw-notify] could not persist read receipts:', (error && error.message) || error);
+  }
+}
+
+function currentReadEventIds(req) {
+  const key = notificationReadCredentialKey(req);
+  const retained = new Set(notificationStore.events.map((event) => event.eventId));
+  const ids = (notificationReads.get(key) || []).filter((id) => retained.has(id));
+  if (ids.length !== (notificationReads.get(key) || []).length) {
+    if (ids.length === 0) notificationReads.delete(key);
+    else notificationReads.set(key, ids);
+    notificationReadsDirty = true;
+  }
+  return ids;
+}
+
+function markNotificationsRead(req, payload) {
+  const retained = new Set(notificationStore.events.map((event) => event.eventId));
+  const key = notificationReadCredentialKey(req);
+  const existing = new Set(currentReadEventIds(req));
+  const requested = payload?.all === true ? [...retained] : (Array.isArray(payload?.eventIds) ? payload.eventIds : []);
+  for (const id of requested) {
+    if (typeof id === 'string' && retained.has(id)) existing.add(id);
+  }
+  if (existing.size === 0) notificationReads.delete(key);
+  else {
+    notificationReads.delete(key);
+    notificationReads.set(key, [...existing].slice(-500));
+  }
+  while (notificationReads.size > 256) notificationReads.delete(notificationReads.keys().next().value);
+  notificationReadsDirty = true;
+  persistNotificationReads();
+  return [...existing];
+}
+
+function notificationReadCredentialKey(req) {
+  const cookies = parseCookies(req);
+  if (cookies[COOKIE_NAME]) return `s:${hashToken(cookies[COOKIE_NAME]).slice(0, 16)}`;
+  if (cookies[DEVICE_COOKIE_NAME]) return `d:${hashToken(cookies[DEVICE_COOKIE_NAME]).slice(0, 16)}`;
+  return notificationStreamCredentialKey(req);
 }
 
 function notificationStreamCredentialKey(req) {
@@ -1654,13 +1841,30 @@ function csrfHeaderOk(req) {
 
 const MUTATING_GW_PATHS = new Set([
   '/__gw/pair/create',
+  '/__gw/pair/cancel',
   '/__gw/password',
   '/__gw/devices/revoke',
+  '/__gw/devices/update',
   '/__gw/config',
   '/__gw/admin/rotate-key',
   '/__gw/admin/reload',
   '/__gw/admin/revoke-sessions',
+  '/__gw/notify/read',
 ]);
+
+function readRemoteAddresses() {
+  let contents;
+  try {
+    contents = fs.readFileSync(REMOTES_FILE, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+  const { remotes } = JSON.parse(contents);
+  if (!Array.isArray(remotes)) throw new Error('Invalid remotes.json: expected remotes array');
+  return remotes.filter(remote => typeof remote?.baseUrl === 'string' && remote.baseUrl.trim())
+    .map(({ baseUrl, label }) => ({ baseUrl, label: typeof label === 'string' ? label : '' }));
+}
 
 function isTrustedOrigin(origin) {
   if (!origin) return false;
@@ -1669,12 +1873,7 @@ function isTrustedOrigin(origin) {
     const host = u.hostname;
     if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return true;
     try {
-      if (fs.existsSync(REMOTES_FILE)) {
-        const s = JSON.parse(fs.readFileSync(REMOTES_FILE, 'utf8'));
-        if (s && Array.isArray(s.remotes)) {
-          if (s.remotes.some((r) => r && r.baseUrl && new URL(r.baseUrl).origin === origin)) return true;
-        }
-      }
+      return readRemoteAddresses().some(({ baseUrl }) => new URL(baseUrl).origin === origin);
     } catch {}
   } catch {}
   return false;
@@ -1744,9 +1943,6 @@ const server = http.createServer(async (req, res) => {
     const clientIp = getClientIp(req);
     const peer = peerIp(req);
     const ua = req.headers['user-agent'] || '';
-    const authType = credentialType(req);
-    const authed = authType !== null;
-    const canManage = authType === 'admin' || authType === 'session';
 
     // 可选强制 HTTPS: 防止 FRP/裸端口把口令与 Cookie 明文暴露在公网
     if (REQUIRE_HTTPS && !isReqHttps(req) && !isLoopbackPeer(req)) {
@@ -1769,6 +1965,56 @@ const server = http.createServer(async (req, res) => {
         res.end();
         return;
       }
+    }
+
+    if (url.pathname === '/__gw/ping') {
+      res.writeHead(req.method === 'HEAD' ? 204 : 405, { 'cache-control': 'no-store', allow: 'HEAD' });
+      res.end();
+      return;
+    }
+
+    const authType = credentialType(req);
+    const authed = authType !== null;
+    const canManage = authType === 'admin' || authType === 'session';
+    if (url.pathname === '/__gw/remotes') {
+      if (req.method !== 'GET') return sendJson(res, 405, { error: 'GET only' });
+      if (!authed) return sendJson(res, 401, { error: 'gateway authentication required' });
+      return sendJson(res, 200, { remotes: readRemoteAddresses() });
+    }
+    if (url.pathname === '/__gw/access') {
+      if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'GET only' });
+      if (!authed) return sendJson(res, 401, { ok: false, code: 'AUTH_REQUIRED', error: 'gateway authentication required' });
+      const cookies = parseCookies(req);
+      let device = null;
+      let expiresAt = null;
+      if (authType === 'device') {
+        const token = cookies[DEVICE_COOKIE_NAME] || '';
+        const hit = token ? loadDevices().find((item) => item.tokenHash === hashToken(token)) : null;
+        if (hit) {
+          device = { id: hit.id, name: hit.name, label: hit.label || '', expiresAt: hit.expiresAt };
+          expiresAt = hit.expiresAt;
+        }
+      } else if (authType === 'session') {
+        const rec = sessions.get(hashToken(cookies[COOKIE_NAME] || ''));
+        if (rec) expiresAt = new Date(rec.expiresAt).toISOString();
+      }
+      const upstreamUp = await upstreamReachable();
+      sendJson(res, 200, {
+        ok: true,
+        authType,
+        canManage,
+        expiresAt,
+        device,
+        capabilities: {
+          overview: true,
+          readState: true,
+          pairReceipt: true,
+          deviceLabel: true,
+          connectionHealth: true,
+        },
+        health: { upstream: upstreamUp ? 'up' : 'down', checkedAt: new Date().toISOString() },
+      });
+      return;
     }
 
     // 改动型管理端点: 同源校验 + 必须带自定义头 (HTML 表单无法设置 -> 跨站 CSRF 失效)
@@ -1807,6 +2053,14 @@ const server = http.createServer(async (req, res) => {
       if (Array.isArray(payload?.tasks)) {
         notificationTasks = normalizeNotificationTasks(payload.tasks);
         notificationTasksUpdatedAtMs = Date.now();
+        const tasksJson = JSON.stringify(notificationTasks);
+        if (tasksJson !== lastNotificationTasksJson) {
+          lastNotificationTasksJson = tasksJson;
+          persistNotificationTaskCache();
+        } else {
+          // 心跳也要让手机知道观察仍然新鲜，但任务没变时不必重复写盘。
+          try { fs.utimesSync(NOTIFY_TASKS_CACHE_FILE, new Date(), new Date()); } catch {}
+        }
       }
       const published = notificationStore.publish(payload?.events);
       broadcastNotificationEvents(published.events);
@@ -1835,8 +2089,31 @@ const server = http.createServer(async (req, res) => {
         oldestSeq: notificationStore.events[0]?.seq ?? null,
         events: notificationStore.recent(DEFAULT_NOTIFICATION_EVENT_LIMIT),
         ...notificationTaskSnapshot(),
+        readEventIds: currentReadEventIds(req),
         generatedAt: new Date().toISOString(),
       });
+      return;
+    }
+
+    if (url.pathname === '/__gw/notify/read') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'POST only' });
+        return;
+      }
+      if (!authed) {
+        sendJson(res, 401, { ok: false, code: 'AUTH_REQUIRED', error: 'notification authentication required' });
+        return;
+      }
+      let payload;
+      try { payload = JSON.parse(await readBody(req, 16 * 1024)); } catch {
+        sendJson(res, 400, { ok: false, code: 'BAD_JSON', error: 'invalid JSON body' });
+        return;
+      }
+      if (payload?.all !== true && !Array.isArray(payload?.eventIds)) {
+        sendJson(res, 400, { ok: false, code: 'BAD_READ_REQUEST', error: 'eventIds or all:true required' });
+        return;
+      }
+      sendJson(res, 200, { ok: true, readEventIds: markNotificationsRead(req, payload) });
       return;
     }
 
@@ -1900,6 +2177,8 @@ const server = http.createServer(async (req, res) => {
         ua,
       });
       saveDevices(devices);
+      const pairingAttempt = pairingAttempts.get(record.pairId);
+      if (pairingAttempt) pairingAttempt.deviceId = deviceId;
 
       // 种入专属 HttpOnly 设备凭证 Cookie，并代签 DSH 访问凭证
       setDeviceCookies(res, deviceRawToken, expiresAt, isReqHttps(req));
@@ -1924,10 +2203,49 @@ const server = http.createServer(async (req, res) => {
       appendAccessLog({ ip: clientIp, method: 'POST', path: '/__gw/pair/create', status: 'PAIR_CREATED', ua });
       sendJson(res, 200, {
         ok: true,
+        pairId: pairRec.pairId,
         token: pairRec.token,
         expiresAt: pairRec.expiresAt,
         ttlSeconds: gwConfig.pairTtlSeconds,
       });
+      return;
+    }
+
+    if (url.pathname === '/__gw/pair/status') {
+      if (req.method !== 'GET') {
+        sendJson(res, 405, { ok: false, error: 'GET only' });
+        return;
+      }
+      if (!canManage) {
+        sendJson(res, 403, { ok: false, code: 'AUTH_REQUIRED', error: 'password required', need: 'session', login: '/__gw/login' });
+        return;
+      }
+      const view = pairingAttemptView(String(url.searchParams.get('id') || ''));
+      if (!view) {
+        sendJson(res, 404, { ok: false, code: 'PAIR_UNKNOWN', error: '配对记录已失效，请生成新二维码' });
+        return;
+      }
+      sendJson(res, 200, view);
+      return;
+    }
+
+    if (url.pathname === '/__gw/pair/cancel') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'POST only' });
+        return;
+      }
+      if (!canManage) {
+        sendJson(res, 403, { ok: false, code: 'AUTH_REQUIRED', error: 'password required', need: 'session', login: '/__gw/login' });
+        return;
+      }
+      let payload = {};
+      try { payload = JSON.parse(await readBody(req)); } catch { payload = {}; }
+      const attempt = cancelPairingAttempt(String(payload?.pairId || ''));
+      if (!attempt) {
+        sendJson(res, 404, { ok: false, code: 'PAIR_UNKNOWN', error: '配对记录已失效' });
+        return;
+      }
+      sendJson(res, 200, pairingAttemptView(attempt.id));
       return;
     }
 
@@ -1942,6 +2260,37 @@ const server = http.createServer(async (req, res) => {
       // 脱敏输出，不泄露 tokenHash
       const devices = loadDevices().map(({ tokenHash, ...safe }) => safe);
       sendJson(res, 200, { ok: true, devices });
+      return;
+    }
+
+    if (url.pathname === '/__gw/devices/update') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'POST only' });
+        return;
+      }
+      if (!canManage) {
+        sendJson(res, 403, { ok: false, code: 'AUTH_REQUIRED', error: 'password required', need: 'session', login: '/__gw/login' });
+        return;
+      }
+      let body;
+      try { body = JSON.parse(await readBody(req)); } catch {
+        sendJson(res, 400, { ok: false, code: 'BAD_JSON', error: 'invalid JSON body' });
+        return;
+      }
+      const deviceId = String(body?.deviceId || body?.id || '').trim();
+      const label = String(body?.label ?? '').replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 60);
+      const devices = loadDevices();
+      const hit = devices.find((item) => item.id === deviceId);
+      if (!hit) {
+        sendJson(res, 404, { ok: false, code: 'DEVICE_NOT_FOUND', error: '设备不存在' });
+        return;
+      }
+      hit.label = label;
+      hit.labelUpdatedAt = new Date().toISOString();
+      saveDevices(devices);
+      appendAccessLog({ ip: clientIp, method: 'POST', path: '/__gw/devices/update', status: 'DEVICE_RENAMED', ua, note: `device ${deviceId}` });
+      const { tokenHash, ...safe } = hit;
+      sendJson(res, 200, { ok: true, device: safe });
       return;
     }
 
@@ -2287,9 +2636,10 @@ const server = http.createServer(async (req, res) => {
 
     // 管理面与浏览面分离: 插件控制面 (/api/gw/*) 只允许管理员级凭证。
     // 任务面板只需要只读 GET; 它们与设备本来就能看到的 DSH 页面内容同级。
-    const deviceReadableGwApi = authType === 'device'
-      && req.method === 'GET'
-      && (url.pathname === '/api/gw/status' || url.pathname === '/api/gw/activity');
+    const deviceReadableGwApi = authType === 'device' && (
+      (req.method === 'GET' && (url.pathname === '/api/gw/status' || url.pathname === '/api/gw/activity'))
+      || (req.method === 'POST' && url.pathname === '/api/gw/notify/read')
+    );
     if (url.pathname.startsWith('/api/gw/') && !canManage && !deviceReadableGwApi) {
       appendAccessLog({ ip: clientIp, method: req.method, path: url.pathname, status: 'DENIED', ua, note: 'device credential on plugin control plane' });
       sendJson(res, 403, { ok: false, error: 'password required', need: 'session', login: '/__gw/login' });

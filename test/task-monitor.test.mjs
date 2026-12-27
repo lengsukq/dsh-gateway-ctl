@@ -210,3 +210,28 @@ test('finished task and its visible reply survive a monitor restart', async (t) 
   assert.equal(restored.lastReply, '已完成概览页，并补充回归测试。');
   second.stop();
 });
+
+test('monitor sends a heartbeat even when tasks have not changed', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gw-task-heartbeat-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const published = [];
+  const ctx = {
+    agents: { list: () => [] },
+    sessionController: { state: async () => ({ running: false, active: false }) },
+    sessionTitle: { get: () => ({ title: '' }) },
+    workingDirectory: { get: () => '' },
+    on: () => () => {},
+  };
+  const monitor = createTaskMonitor(ctx, {
+    directory,
+    heartbeatMs: 5,
+    publish: async (payload) => { published.push(payload); return { ok: true, status: 200 }; },
+  });
+  t.after(() => monitor.stop());
+  await monitor.start();
+  await waitFor(() => published.length >= 1, 'initial heartbeat');
+  await wait(8);
+  await monitor.pollNow();
+  await waitFor(() => published.length >= 2, 'repeat heartbeat without task changes');
+  assert.deepEqual(published.at(-1).tasks, []);
+});

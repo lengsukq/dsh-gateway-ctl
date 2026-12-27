@@ -22,6 +22,7 @@ import android.view.View
 import android.view.Gravity
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.view.animation.PathInterpolator
 import android.webkit.CookieManager
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -64,25 +65,25 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_PENDING_SESSION = "pending_session_id"
         private const val STATE_SETUP = "showing_setup"
         private const val STATE_MANUAL = "showing_manual"
-        private const val STATE_SETTINGS = "showing_settings"
+        private const val STATE_TAB = "selected_tab"
+        private const val STATE_FILTER = "workbench_filter"
         private const val LOGIN_PATH = "/__gw/login"
         private const val PAIR_PATH = "/__gw/pair"
     }
 
-    private val addresses by lazy { GatewayAddresses(this, settingsPanel) }
+    private val addresses by lazy { GatewayAddresses(this, connectionPanel) }
     private lateinit var rootView: FrameLayout
     private lateinit var webContainer: LinearLayout
     private lateinit var setupPanel: ScrollView
     private lateinit var webView: WebView
-    private lateinit var statusText: TextView
-    private lateinit var statusDetail: TextView
-    private lateinit var statusDot: View
     private lateinit var serverUrlInput: EditText
     private lateinit var setupCancelButton: Button
     private lateinit var pageProgress: ProgressBar
+    private lateinit var connectionPanel: GatewayConnectionView
     private lateinit var settingsPanel: GatewaySettingsView
     private lateinit var workbenchPanel: GatewayWorkbenchView
     private lateinit var bottomNav: GatewayBottomBar
+    private var currentTab: GatewayTab? = null
     private val handler = Handler(Looper.getMainLooper())
     private val uploadExecutor = Executors.newSingleThreadExecutor()
 
@@ -191,8 +192,19 @@ class MainActivity : AppCompatActivity() {
                 manual = savedInstanceState.getBoolean(STATE_MANUAL),
                 preserveInput = true,
             )
-        } else if (savedInstanceState?.getBoolean(STATE_SETTINGS) == true) {
-            showGatewayPanel(settings = true)
+        } else if (serverBaseUrl != null && savedInstanceState != null) {
+            when (savedInstanceState.getString(STATE_TAB)) {
+                GatewayTab.WORKBENCH.name -> showWorkbench()
+                GatewayTab.CONNECTION.name -> showConnection()
+                GatewayTab.SETTINGS.name -> showSettings()
+                GatewayTab.SESSION.name -> {
+                    enterWorkbenchOnReady = false
+                    showWebPanel()
+                }
+            }
+        }
+        savedInstanceState?.getString(STATE_FILTER)?.let { name ->
+            TaskFilter.entries.firstOrNull { it.name == name }?.let { workbenchPanel.setFilter(it) }
         }
         refreshToolbar()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -202,7 +214,7 @@ class MainActivity : AppCompatActivity() {
                         isEnabled = false
                         onBackPressedDispatcher.onBackPressed()
                     }
-                    settingsPanel.visibility == View.VISIBLE -> showWorkbench()
+                    settingsPanel.visibility == View.VISIBLE || connectionPanel.visibility == View.VISIBLE -> showWorkbench()
                     setupPanel.visibility == View.VISIBLE ->
                         if (findViewById<View>(R.id.manual_form).visibility == View.VISIBLE) showManualForm(false)
                         else if (serverBaseUrl != null) showWebPanel() else finish()
@@ -232,7 +244,8 @@ class MainActivity : AppCompatActivity() {
         outState.putString(STATE_PENDING_SESSION, pendingSessionId)
         outState.putBoolean(STATE_SETUP, setupPanel.visibility == View.VISIBLE)
         outState.putBoolean(STATE_MANUAL, findViewById<View>(R.id.manual_form).visibility == View.VISIBLE)
-        outState.putBoolean(STATE_SETTINGS, settingsPanel.visibility == View.VISIBLE)
+        currentTab?.let { outState.putString(STATE_TAB, it.name) }
+        outState.putString(STATE_FILTER, workbenchPanel.filter().name)
     }
 
     override fun onResume() {
@@ -273,33 +286,66 @@ class MainActivity : AppCompatActivity() {
         webContainer = findViewById(R.id.web_container)
         setupPanel = findViewById(R.id.setup_panel)
         webView = findViewById(R.id.web_view)
-        statusText = findViewById(R.id.status_text)
-        statusDetail = findViewById(R.id.status_detail)
-        statusDot = findViewById(R.id.status_dot)
         serverUrlInput = findViewById(R.id.server_url_input)
         setupCancelButton = findViewById(R.id.setup_cancel_button)
         pageProgress = findViewById(R.id.page_progress)
         ViewCompat.setAccessibilityHeading(findViewById(R.id.setup_title), true)
         ViewCompat.setAccessibilityHeading(findViewById(R.id.web_error_title), true)
-        ViewCompat.setScreenReaderFocusable(findViewById(R.id.status_action), true)
         workbenchPanel = GatewayWorkbenchView(this).apply {
             visibility = View.GONE
             onOpenSession = ::openSessionFromWorkbench
-            onOpenConnection = { showGatewayPanel(settings = false) }
+            onOpenConnection = { showConnection() }
+            onUnreadChange = { count -> if (::bottomNav.isInitialized) bottomNav.setUnread(count) }
+            onScrollChanged = ::handleScrollChange
         }
-        rootView.addView(workbenchPanel, FrameLayout.LayoutParams(-1, -1).apply {
-            bottomMargin = dp(64)
-        })
-        settingsPanel = GatewaySettingsView(this).apply { visibility = View.GONE }
-        rootView.addView(settingsPanel, FrameLayout.LayoutParams(-1, -1).apply {
-            bottomMargin = dp(64)
-        })
-        (webContainer.layoutParams as? FrameLayout.LayoutParams)?.bottomMargin = dp(64)
+        rootView.addView(workbenchPanel, FrameLayout.LayoutParams(-1, -1))
+        connectionPanel = GatewayConnectionView(this).apply {
+            visibility = View.GONE
+            onRefreshAddresses = { serverBaseUrl?.let { addresses.refresh(it) } }
+            onPickAddress = { target ->
+                val base = serverBaseUrl
+                if (base == null) showSetupPanel(manual = true)
+                else if (target == base) showWorkbench()
+                else addresses.pick(target) { connectToGateway(target, "$target/") }
+            }
+            onManual = { showSetupPanel(manual = true) }
+            onScan = ::launchScanner
+            onLogin = ::showGatewayLogin
+            onScrollChanged = ::handleScrollChange
+        }
+        rootView.addView(connectionPanel, FrameLayout.LayoutParams(-1, -1))
+        settingsPanel = GatewaySettingsView(this).apply {
+            visibility = View.GONE
+            onRefreshSession = {
+                showWebPanel()
+                if (pageProblem != null) recoverWebPage() else webView.reload()
+            }
+            onDisableNotifications = ::disableNotifications
+            onSystemNotificationSettings = ::openNotificationSettings
+            onBatterySettings = ::openBatteryOptimizationSettings
+            onClearLogin = ::confirmClearLocalLogin
+            onScrollChanged = ::handleScrollChange
+        }
+        rootView.addView(settingsPanel, FrameLayout.LayoutParams(-1, -1))
+        (webContainer.layoutParams as? FrameLayout.LayoutParams)?.bottomMargin = dp(68)
         bottomNav = GatewayBottomBar(this).apply {
             visibility = View.GONE
             onSelect = ::selectGatewayTab
         }
         rootView.addView(bottomNav, FrameLayout.LayoutParams(-1, dp(64), Gravity.BOTTOM))
+        webView.setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+            handleScrollChange(scrollY, scrollY - oldScrollY)
+        }
+    }
+
+    private fun handleScrollChange(scrollY: Int, deltaY: Int) {
+        if (!::bottomNav.isInitialized || bottomNav.visibility != View.VISIBLE) return
+        when {
+            scrollY <= 8 -> bottomNav.setMinimized(false)
+            deltaY > 14 -> bottomNav.setMinimized(true)
+            deltaY < -14 -> bottomNav.setMinimized(false)
+        }
+        bottomNav.requestBackdropRefresh()
     }
 
     private fun applyWindowInsets() {
@@ -338,11 +384,6 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.scan_button).apply {
             ViewCompat.setAccessibilityDelegate(this, roleButton)
             setOnClickListener { launchScanner() }
-        }
-        findViewById<ImageButton>(R.id.menu_button).setOnClickListener { showGatewayPanel(settings = true) }
-        findViewById<View>(R.id.status_action).apply {
-            ViewCompat.setAccessibilityDelegate(this, roleButton)
-            setOnClickListener { showGatewayPanel(settings = true) }
         }
         findViewById<Button>(R.id.web_retry_button).setOnClickListener { recoverWebPage() }
         findViewById<Button>(R.id.web_edit_button).setOnClickListener { showSetupPanel(manual = true) }
@@ -418,7 +459,8 @@ class MainActivity : AppCompatActivity() {
                 ensureNotificationService(force = false)
                 attemptOpenPendingSession()
                 val path = url?.let { Uri.parse(it).path }.orEmpty()
-                if (pendingSessionId == null && enterWorkbenchOnReady && settingsPanel.visibility != View.VISIBLE &&
+                if (pendingSessionId == null && enterWorkbenchOnReady &&
+                    settingsPanel.visibility != View.VISIBLE && connectionPanel.visibility != View.VISIBLE &&
                     path != LOGIN_PATH && path != PAIR_PATH &&
                     GatewayUrl.hasGatewayCredential(GatewayPrefs.cookieHeader(this@MainActivity).orEmpty())) {
                     enterWorkbenchOnReady = false
@@ -605,12 +647,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun offerNotifications() {
         GatewayPrefs.markNotificationInvitationSeen(this)
-        AlertDialog.Builder(this)
-            .setTitle("接收会话提醒？")
-            .setMessage("会话需要你处理或结束时，手机会提醒你。开启后会显示一条后台运行通知。")
-            .setNegativeButton("暂不开启", null)
-            .setPositiveButton("开启通知") { _, _ -> enableNotifications() }
-            .show()
+        TideConfirmDialog(
+            this,
+            heading = "接收会话提醒？",
+            message = "会话需要你处理或结束时，手机会提醒你。开启后会显示一条后台运行通知。",
+            confirmLabel = "开启通知",
+            onConfirm = ::enableNotifications,
+        ).show()
     }
 
     private fun enableNotifications() {
@@ -692,15 +735,7 @@ class MainActivity : AppCompatActivity() {
     private fun refreshToolbar() {
         val presentation = notificationPresentation()
         val gateway = serverBaseUrl?.substringAfter("://").orEmpty()
-        statusText.text = getString(R.string.app_name)
-        statusDetail.text = presentation.title
-        statusDot.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, presentation.color))
-        val statusAction = findViewById<View>(R.id.status_action)
-        statusAction.contentDescription = "${statusText.text}，${presentation.title}，打开网关设置"
-        if (settingsPanel.visibility == View.VISIBLE) {
-            val enabled = GatewayPrefs.notificationsEnabled(this)
-            settingsPanel.render(gateway, presentation, enabled)
-        }
+        settingsPanel.render(gateway, presentation, GatewayPrefs.notificationsEnabled(this))
     }
 
     private fun openServerFromInput() {
@@ -740,12 +775,13 @@ class MainActivity : AppCompatActivity() {
             connect()
             return
         }
-        AlertDialog.Builder(this)
-            .setTitle("此网关未使用 HTTPS")
-            .setMessage("连接 $base 时，登录凭证可能在网络中被读取。建议返回并使用 HTTPS 地址。")
-            .setNegativeButton("返回", null)
-            .setPositiveButton("仍然连接") { _, _ -> connect() }
-            .show()
+        TideConfirmDialog(
+            this,
+            heading = "此网关未使用 HTTPS",
+            message = "连接 $base 时，登录凭证可能在网络中被读取。建议返回并使用 HTTPS 地址。",
+            confirmLabel = "仍然连接",
+            onConfirm = ::connect,
+        ).show()
     }
 
     private fun hideKeyboard() {
@@ -773,14 +809,17 @@ class MainActivity : AppCompatActivity() {
     private fun showWebPanel() {
         addresses.stop()
         workbenchPanel.stop()
+        connectionPanel.visibility = View.GONE
         settingsPanel.visibility = View.GONE
         setupPanel.visibility = View.GONE
         workbenchPanel.visibility = View.GONE
         webContainer.visibility = View.VISIBLE
-        findViewById<View>(R.id.session_toolbar).visibility = View.GONE
-        findViewById<View>(R.id.session_toolbar_divider).visibility = View.GONE
         bottomNav.visibility = View.VISIBLE
+        bottomNav.setMinimized(false)
         bottomNav.select(GatewayTab.SESSION)
+        currentTab = GatewayTab.SESSION
+        bottomNav.setBackdropSource(null)
+        revealPage(webContainer)
     }
 
     private fun showWorkbench() {
@@ -789,12 +828,17 @@ class MainActivity : AppCompatActivity() {
             return
         }
         addresses.stop()
+        connectionPanel.visibility = View.GONE
         settingsPanel.visibility = View.GONE
         setupPanel.visibility = View.GONE
         webContainer.visibility = View.GONE
         workbenchPanel.visibility = View.VISIBLE
         bottomNav.visibility = View.VISIBLE
+        bottomNav.setMinimized(false)
         bottomNav.select(GatewayTab.WORKBENCH)
+        currentTab = GatewayTab.WORKBENCH
+        bottomNav.setBackdropSource(workbenchPanel)
+        revealPage(workbenchPanel)
         workbenchPanel.start()
     }
 
@@ -805,8 +849,8 @@ class MainActivity : AppCompatActivity() {
                 enterWorkbenchOnReady = false
                 showWebPanel()
             }
-            GatewayTab.CONNECTION -> showGatewayPanel(settings = false)
-            GatewayTab.SETTINGS -> showGatewayPanel(settings = true)
+            GatewayTab.CONNECTION -> showConnection()
+            GatewayTab.SETTINGS -> showSettings()
         }
     }
 
@@ -828,8 +872,10 @@ class MainActivity : AppCompatActivity() {
         workbenchPanel.visibility = View.GONE
         bottomNav.visibility = View.GONE
         addresses.stop()
+        connectionPanel.visibility = View.GONE
         settingsPanel.visibility = View.GONE
         setupPanel.visibility = View.VISIBLE
+        currentTab = null
         showManualForm(manual)
     }
 
@@ -870,38 +916,62 @@ class MainActivity : AppCompatActivity() {
             .setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false).setOrientationLocked(false))
     }
 
-    private fun showGatewayPanel(settings: Boolean) {
+    private fun showConnection() {
         val base = serverBaseUrl ?: return
         enterWorkbenchOnReady = false
         workbenchPanel.stop()
         webContainer.visibility = View.GONE
         setupPanel.visibility = View.GONE
         workbenchPanel.visibility = View.GONE
-        settingsPanel.visibility = View.VISIBLE
+        settingsPanel.visibility = View.GONE
+        connectionPanel.visibility = View.VISIBLE
         bottomNav.visibility = View.VISIBLE
-        bottomNav.select(if (settings) GatewayTab.SETTINGS else GatewayTab.CONNECTION)
-        settingsPanel.onMeasureAgain = { addresses.refresh(base) }
-        settingsPanel.onPick = { target ->
-            if (target == base) showWorkbench()
-            else addresses.pick(target) { connectToGateway(target, "$target/") }
-        }
-        settingsPanel.bindActions(
-            close = ::showWorkbench,
-            refresh = {
-                showWebPanel()
-                if (pageProblem != null) recoverWebPage() else webView.reload()
-            },
-            edit = { showSetupPanel(manual = true) },
-            scan = ::launchScanner,
-            login = ::showGatewayLogin,
-            disable = ::disableNotifications,
-            system = ::openNotificationSettings,
-            battery = ::openBatteryOptimizationSettings,
-            clearLogin = ::confirmClearLocalLogin,
-        )
-        settingsPanel.showSection(settings)
+        bottomNav.setMinimized(false)
+        bottomNav.select(GatewayTab.CONNECTION)
+        currentTab = GatewayTab.CONNECTION
+        bottomNav.setBackdropSource(connectionPanel)
+        revealPage(connectionPanel)
         addresses.refresh(base)
         refreshToolbar()
+    }
+
+    private fun showSettings() {
+        if (serverBaseUrl == null) {
+            showSetupPanel()
+            return
+        }
+        enterWorkbenchOnReady = false
+        workbenchPanel.stop()
+        addresses.stop()
+        webContainer.visibility = View.GONE
+        setupPanel.visibility = View.GONE
+        workbenchPanel.visibility = View.GONE
+        connectionPanel.visibility = View.GONE
+        settingsPanel.visibility = View.VISIBLE
+        bottomNav.visibility = View.VISIBLE
+        bottomNav.setMinimized(false)
+        bottomNav.select(GatewayTab.SETTINGS)
+        currentTab = GatewayTab.SETTINGS
+        bottomNav.setBackdropSource(settingsPanel)
+        revealPage(settingsPanel)
+        refreshToolbar()
+    }
+
+    private fun revealPage(view: View) {
+        view.animate().cancel()
+        if (!Tide.motionEnabled()) {
+            view.alpha = 1f
+            view.translationY = 0f
+            return
+        }
+        view.alpha = 0f
+        view.translationY = dp(8).toFloat()
+        view.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(Tide.MOTION_STANDARD)
+            .setInterpolator(PathInterpolator(0.2f, 0.8f, 0.2f, 1f))
+            .start()
     }
 
     private fun showGatewayLogin() {
@@ -936,10 +1006,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun confirmClearLocalLogin() {
-        AlertDialog.Builder(this)
-            .setTitle("清除本机登录？")
-            .setMessage("会退出此 App 内的所有网关登录，并关闭后台通知。此操作不会撤销电脑端的设备凭证。")
-            .setPositiveButton("清除") { _, _ ->
+        TideConfirmDialog(
+            this,
+            heading = "清除本机登录？",
+            message = "会退出此 App 内的所有网关登录，并关闭后台通知。此操作不会撤销电脑端的设备凭证。",
+            confirmLabel = "清除",
+            destructive = true,
+            onConfirm = {
                 addresses.clear()
                 disableNotifications()
                 GatewayPrefs.saveCookie(this, null)
@@ -953,9 +1026,8 @@ class MainActivity : AppCompatActivity() {
                     webView.clearHistory()
                     showGatewayLogin()
                 }
-            }
-            .setNegativeButton("取消", null)
-            .show()
+            },
+        ).show()
     }
 
     private fun openExternally(uri: Uri) {

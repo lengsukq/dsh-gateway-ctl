@@ -1,24 +1,17 @@
 package io.github.lengsukq.dshgateway
 
 import android.content.Context
-import android.graphics.Color
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.widget.FrameLayout
-import android.widget.ImageView
-import android.widget.ImageButton
-import android.graphics.drawable.RippleDrawable
-import android.content.res.ColorStateList
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import androidx.annotation.ColorRes
+import androidx.annotation.DrawableRes
 import androidx.appcompat.widget.AppCompatButton
-import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
-import kotlin.math.roundToInt
 
 internal data class NotificationPresentation(
     val title: String,
@@ -28,256 +21,233 @@ internal data class NotificationPresentation(
     val action: (() -> Unit)? = null,
 )
 
+/**
+ * Local preferences: notification connectivity and account cleanup. Connection
+ * switching lives in its own destination now, so the two no longer borrow a
+ * single popup screen.
+ */
 internal class GatewaySettingsView(context: Context) : FrameLayout(context) {
-    var onPick: (String) -> Unit = {}
-    var onMeasureAgain: () -> Unit = {}
-    private val addresses = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-    private val messageView = label(14, R.color.text_secondary).apply {
-        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        visibility = GONE
-    }
-    private val popup = ScrollView(context)
-    private val more = LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
-        visibility = GONE
-    }
-    private val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-    private val gateway = label(16, R.color.text_primary)
-    private val status = label(18, R.color.text_primary, bold = true)
-    private val explanation = label(16, R.color.text_secondary)
-    private val next = button("", primary = true)
-    private val closeButton = iconButton(R.drawable.ic_panel_close, "返回")
-    private val home = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-    private val activeName = label(18, R.color.text_primary, true).apply {
-        maxLines = 2
-        ellipsize = android.text.TextUtils.TruncateAt.END
-    }
-    private val refreshButton = button("刷新会话页面")
-    private val editButton = button("手动输入")
-    private val scanButton = button("扫码配对")
-    private val loginButton = button("打开网关登录页")
-    private val disableButton = button("关闭后台通知")
-    private val systemButton = button("系统通知设置")
-    private val batteryButton = button("查看后台运行设置")
-    private val clearButton = button("清除本机登录")
+    var onRefreshSession: () -> Unit = {}
+    var onDisableNotifications: () -> Unit = {}
+    var onSystemNotificationSettings: () -> Unit = {}
+    var onBatterySettings: () -> Unit = {}
+    var onClearLogin: () -> Unit = {}
+    var onScrollChanged: (scrollY: Int, deltaY: Int) -> Unit = { _, _ -> }
+
+    private val page = TidePage(context)
+    private val hostView = context.tideText("尚未连接网关", 13f, R.color.text_secondary, 500)
+    private val statusDot = View(context)
+    private val statusTitle = context.tideText("后台通知", 18f, R.color.text_primary, 600)
+    private val statusExplanation = context.tideText("", 14f, R.color.text_secondary, 400, lineSpacing = 1.35f)
+    private val nextButton = AppCompatButton(context)
+    private val notificationCard = LinearLayout(context)
+    private val disableRow = rowItem(R.drawable.ic_stop, "关闭后台通知") { onDisableNotifications() }
+    private var pendingAction: (() -> Unit)? = null
 
     init {
-        setBackgroundColor(color(R.color.page_background))
-        popup.apply {
-            isClickable = true
-            background = GradientDrawable().apply {
-                setColor(color(R.color.surface))
-                cornerRadius = dp(16).toFloat()
-                setStroke(dp(1), color(R.color.divider))
-            }
-            isVerticalScrollBarEnabled = false
-            clipToOutline = true
-            elevation = 0f
-            addView(column, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        background = context.resources.getDrawable(R.drawable.bg_page, context.theme)
+        addView(page, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        page.onScrollChanged = { scrollY, deltaY -> onScrollChanged(scrollY, deltaY) }
+        page.attachCollapsedHeader("设置")
+        buildHeader()
+        buildNotificationCard()
+        buildGatewayCard()
+        buildDataCard()
+        buildFooter()
+    }
+
+    private fun buildHeader() {
+        val header = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        header.addView(context.tideDisplay("设置"))
+        hostView.setPadding(0, tideDp(7), 0, 0)
+        header.addView(hostView)
+        page.column.addView(header)
+    }
+
+    private fun buildNotificationCard() {
+        page.column.addView(sectionLabel("后台通知"), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = tideDp(22) })
+        notificationCard.orientation = LinearLayout.VERTICAL
+        notificationCard.background = context.tideRounded(R.color.surface, Tide.CARD_RADIUS, R.color.border)
+        notificationCard.setPadding(tideDp(18), tideDp(18), tideDp(18), tideDp(10))
+
+        val top = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        addView(popup, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-            setMargins(dp(12), dp(12), dp(12), dp(12))
+        val dotHolder = FrameLayout(context).apply {
+            background = context.tideRounded(R.color.surface_muted, 14)
+        }
+        statusDot.layoutParams = FrameLayout.LayoutParams(tideDp(9), tideDp(9), Gravity.CENTER)
+        dotHolder.addView(statusDot)
+        top.addView(dotHolder, LinearLayout.LayoutParams(tideDp(28), tideDp(28)))
+        top.addView(statusTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = tideDp(10)
         })
-        column.setPadding(dp(20), dp(20), dp(20), dp(16))
-        column.addLine(home)
-        column.addLine(more)
-        home.addLine(LinearLayout(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addWeighted(LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                addLine(label(26, R.color.text_primary, true).apply { text = "连接" })
-                addLine(activeName, 3)
-            })
-            addView(closeButton, dp(48), dp(48))
+        notificationCard.addView(top)
+        statusExplanation.setPadding(0, tideDp(8), 0, 0)
+        notificationCard.addView(statusExplanation)
+
+        nextButton.apply {
+            textSize = 14f
+            isAllCaps = false
+            stateListAnimator = null
+            minHeight = tideDp(46)
+            minimumHeight = tideDp(46)
+            backgroundTintList = null
+            setBackgroundResource(R.drawable.bg_button_primary)
+            setTextColor(androidx.core.content.ContextCompat.getColorStateList(context, R.color.primary_button_content))
+            typeface = context.tideTypeface(600)
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            setPadding(tideDp(14), 0, tideDp(14), 0)
+            visibility = View.GONE
+            setOnClickListener { pendingAction?.invoke() }
+        }
+        notificationCard.addView(nextButton, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            tideDp(46),
+        ).apply { topMargin = tideDp(14) })
+        notificationCard.addView(rowDivider(), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            tideDp(1),
+        ).apply { topMargin = tideDp(10); bottomMargin = tideDp(4) })
+        notificationCard.addView(rowItem(R.drawable.ic_bell, "系统通知设置") { onSystemNotificationSettings() }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+        notificationCard.addView(rowItem(R.drawable.ic_server, "后台运行设置") { onBatterySettings() }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+        notificationCard.addView(disableRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+        page.column.addView(notificationCard, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = tideDp(10) })
+        page.column.addView(context.tideCaption("手机重启或系统停止后台服务后，重新打开 App 即可尝试恢复通知。").apply {
+            setPadding(tideDp(4), tideDp(8), tideDp(4), 0)
         })
-        home.addLine(LinearLayout(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addWeighted(section("连接地址").apply { setPadding(dp(8), 0, 0, 0) })
-            addView(iconButton(R.drawable.ic_panel_refresh, "同步地址并测速").apply {
-                setOnClickListener { onMeasureAgain() }
-            }, dp(48), dp(48))
-        }, 8)
-        home.addLine(messageView)
-        home.addLine(addresses)
-        home.addLine(LinearLayout(context).apply {
-            addWeighted(shortcut(editButton, R.drawable.ic_panel_add))
-            addView(View(context), dp(10), 1)
-            addWeighted(shortcut(scanButton, R.drawable.ic_qr_scan))
-        }, 14)
-        home.addLine(loginButton, 2)
-        setupMore()
     }
 
-    private fun showMore(open: Boolean) {
-        home.visibility = if (open) GONE else VISIBLE
-        more.visibility = if (open) VISIBLE else GONE
-        popup.scrollTo(0, 0)
-    }
-
-    fun showSection(settings: Boolean) {
-        showMore(settings)
-    }
-
-    fun goBack(): Boolean {
-        if (more.visibility != VISIBLE) return false
-        showMore(false)
-        return true
-    }
-
-    private fun pill(fill: Int) = RippleDrawable(ColorStateList.valueOf(color(R.color.outline_ripple)),
-        GradientDrawable().apply { cornerRadius = dp(18).toFloat(); setColor(fill) }, null)
-
-    private fun iconButton(icon: Int, description: String) = ImageButton(context).apply {
-        setImageResource(icon)
-        setColorFilter(color(R.color.text_secondary))
-        contentDescription = description
-        setBackgroundResource(R.drawable.bg_button_text)
-    }
-
-    private fun shortcut(button: AppCompatButton, icon: Int) = button.apply {
-        gravity = Gravity.CENTER
-        textSize = 14f
-        background = pill(color(R.color.relay_surface))
-        val glyph = ContextCompat.getDrawable(context, icon)?.mutate()
-        glyph?.setTint(color(R.color.brand))
-        setCompoundDrawablesRelativeWithIntrinsicBounds(glyph, null, null, null)
-        compoundDrawablePadding = dp(6)
-        setPadding(dp(14), dp(8), dp(12), dp(8))
-    }
-
-    private fun setupMore() {
-        more.addLine(label(26, R.color.text_primary, true).apply { text = "设置" })
-        more.addLine(gateway, 8)
-        more.addLine(section("后台通知"), 24)
-        val notice = LinearLayout(context).apply {
+    private fun buildGatewayCard() {
+        page.column.addView(sectionLabel("网关连接"), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = tideDp(24) })
+        val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.bg_card)
-            setPadding(dp(16), dp(16), dp(16), dp(12))
-            addLine(status)
-            addLine(explanation, 6)
-            addLine(next, 12)
+            background = context.tideRounded(R.color.surface, Tide.CARD_RADIUS, R.color.border)
+            setPadding(tideDp(10), tideDp(10), tideDp(10), tideDp(10))
         }
-        more.addLine(notice, 8)
-        more.addLine(disableButton, 8)
-        more.addLine(systemButton)
-        more.addLine(batteryButton)
-        more.addLine(label(14, R.color.text_secondary).apply {
-            text = "手机重启或系统停止后台服务后，重新打开 App 即可尝试恢复通知。"
-        }, 6)
-        more.addLine(section("网关连接"), 24)
-        more.addLine(refreshButton, 8)
-        more.addLine(section("本机数据"), 24)
-        clearButton.setTextColor(color(R.color.status_error))
-        more.addLine(clearButton, 8)
+        card.addView(rowItem(R.drawable.ic_panel_refresh, "刷新会话页面") { onRefreshSession() }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+        page.column.addView(card, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = tideDp(10) })
     }
 
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        popup.layoutParams.width = (MeasureSpec.getSize(widthMeasureSpec) - dp(24)).coerceAtMost(dp(720))
-        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-    }
-
-    override fun onVisibilityChanged(changedView: View, visibility: Int) {
-        super.onVisibilityChanged(changedView, visibility)
-        if (changedView === this && visibility != VISIBLE) setBackgroundColor(color(R.color.page_background))
-    }
-
-    fun showAddresses(rows: List<Triple<String, String, String>>, current: String) {
-        addresses.removeAllViews()
-        rows.forEach { (baseUrl, name, latency) ->
-            val active = current == baseUrl
-            val title = name.ifBlank { baseUrl }
-            if (active) activeName.text = title
-            addresses.addLine(LinearLayout(context).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = dp(56)
-                setPadding(dp(14), dp(8), dp(14), dp(8))
-                background = pill(if (active) color(R.color.brand) else Color.TRANSPARENT)
-                isSelected = active
-                isFocusable = true
-                contentDescription = "$title，$baseUrl，$latency"
-                val ink = if (active) R.color.on_brand else R.color.text_primary
-                addWeighted(label(15, ink, active).apply { text = title })
-                addView(label(13, if (active) ink else R.color.text_secondary).apply {
-                    setPadding(dp(8), 0, 0, 0)
-                    fontFeatureSettings = "tnum"
-                    text = latency
-                })
-                if (active) addView(ImageView(context).apply {
-                    setImageResource(R.drawable.ic_panel_check)
-                    setColorFilter(color(ink))
-                    setPadding(dp(8), 0, 0, 0)
-                }, dp(28), dp(20))
-                setOnClickListener { onPick(baseUrl) }
-            })
+    private fun buildDataCard() {
+        page.column.addView(sectionLabel("本机数据"), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = tideDp(24) })
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = context.tideRipple(R.color.danger_soft, Tide.CARD_RADIUS, R.color.border)
+            isClickable = true
+            isFocusable = true
+            minimumHeight = tideDp(64)
+            setPadding(tideDp(16), tideDp(14), tideDp(14), tideDp(14))
+            setOnClickListener { onClearLogin() }
+            tidePressScale(0.985f)
+            contentDescription = "清除本机登录"
         }
+        card.addView(context.tideIcon(R.drawable.ic_logout, 22, R.color.status_error))
+        val copy = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        copy.addView(context.tideText("清除本机登录", 15f, R.color.status_error, 600).apply {
+            setPadding(tideDp(12), 0, 0, 0)
+        })
+        copy.addView(context.tideCaption("退出这台手机的登录并关闭后台通知，不会撤销电脑端设备凭证。").apply {
+            setPadding(tideDp(12), tideDp(4), 0, 0)
+        })
+        card.addView(copy, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(context.tideIcon(R.drawable.ic_chevron_right, 18, R.color.text_secondary), LinearLayout.LayoutParams(
+            tideDp(20), tideDp(20),
+        ).apply { marginStart = tideDp(4) })
+        page.column.addView(card, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = tideDp(10) })
     }
 
-    fun showMessage(message: String) {
-        messageView.text = message
-        messageView.visibility = if (message.isBlank()) GONE else VISIBLE
+    private fun buildFooter() {
+        val version = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull().orEmpty()
+        val footer = context.tideCaption(if (version.isBlank()) "DSH 远程" else "DSH 远程 · $version").apply {
+            gravity = Gravity.CENTER
+            setPadding(0, tideDp(28), 0, 0)
+        }
+        page.column.addView(footer, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
     }
 
-    private fun LinearLayout.addWeighted(view: View) {
-        addView(view, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-    }
-
-    fun bindActions(close: () -> Unit, refresh: () -> Unit, edit: () -> Unit, scan: () -> Unit, login: () -> Unit,
-                    disable: () -> Unit, system: () -> Unit, battery: () -> Unit, clearLogin: () -> Unit) {
-        setOnClickListener { close() }
-        contentDescription = "连接与设备设置"
-        closeButton.setOnClickListener { close() }
-        refreshButton.setOnClickListener { refresh() }
-        editButton.setOnClickListener { edit() }
-        scanButton.setOnClickListener { scan() }
-        loginButton.setOnClickListener { login() }
-        disableButton.setOnClickListener { disable() }
-        systemButton.setOnClickListener { system() }
-        batteryButton.setOnClickListener { battery() }
-        clearButton.setOnClickListener { clearLogin() }
-    }
-
-    fun render(host: String, presentation: NotificationPresentation, enabled: Boolean) {
-        gateway.text = host
-        if (activeName.text.isNullOrBlank()) activeName.text = host
-        status.text = presentation.title
-        status.setTextColor(color(presentation.color))
-        explanation.text = presentation.explanation
-        next.text = presentation.actionLabel.orEmpty()
-        next.visibility = if (presentation.action != null) View.VISIBLE else View.GONE
-        next.setOnClickListener { presentation.action?.invoke() }
-        disableButton.visibility = if (enabled) View.VISIBLE else View.GONE
-    }
-
-    private fun section(title: String) = label(14, R.color.text_secondary, bold = true).apply {
-        text = title
+    private fun sectionLabel(value: CharSequence): TextView = context.tideText(value, 14f, R.color.text_secondary, 600).apply {
         ViewCompat.setAccessibilityHeading(this, true)
     }
 
-    private fun label(size: Int, @ColorRes foreground: Int, bold: Boolean = false) = TextView(context).apply {
-        textSize = size.toFloat()
-        setTextColor(color(foreground))
-        if (bold) setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+    private fun rowDivider(): View = View(context).apply {
+        background = context.tideRounded(R.color.divider, 1)
     }
 
-    private fun button(title: String, primary: Boolean = false) = AppCompatButton(context).apply {
-        text = title
-        textSize = 16f
-        isAllCaps = false
-        minHeight = dp(48)
-        minimumHeight = dp(48)
-        backgroundTintList = null
-        setBackgroundResource(if (primary) R.drawable.bg_button_primary else R.drawable.bg_button_text)
-        setTextColor(color(if (primary) R.color.on_brand else R.color.brand))
-        gravity = (if (primary) Gravity.CENTER_HORIZONTAL else Gravity.START) or Gravity.CENTER_VERTICAL
-        setPadding(dp(if (primary) 12 else 8), dp(8), dp(12), dp(8))
+    private fun rowItem(
+        @DrawableRes icon: Int,
+        title: String,
+        click: () -> Unit,
+    ): View = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = context.tideRippleOnly(16)
+        isClickable = true
+        isFocusable = true
+        minimumHeight = tideDp(56)
+        setPadding(tideDp(6), tideDp(6), tideDp(4), tideDp(6))
+        setOnClickListener { click() }
+        tidePressScale(0.985f)
+        val iconHolder = FrameLayout(context).apply {
+            background = context.tideRounded(R.color.surface_muted, 13)
+        }
+        iconHolder.addView(context.tideIcon(icon, 19, R.color.brand), FrameLayout.LayoutParams(tideDp(19), tideDp(19), Gravity.CENTER))
+        addView(iconHolder, LinearLayout.LayoutParams(tideDp(36), tideDp(36)))
+        addView(context.tideText(title, 15f, R.color.text_primary, 500).apply {
+            setPadding(tideDp(11), 0, 0, 0)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addView(context.tideIcon(R.drawable.ic_chevron_right, 18, R.color.text_secondary))
     }
 
-    private fun LinearLayout.addLine(view: View, margin: Int = 0) {
-        addView(view, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(margin)
-        })
+    fun render(host: String, presentation: NotificationPresentation, enabled: Boolean) {
+        hostView.text = if (host.isBlank()) "尚未连接网关" else "网关 · $host"
+        statusTitle.text = presentation.title
+        statusExplanation.text = presentation.explanation
+        statusDot.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(context.tideColor(presentation.color))
+        }
+        pendingAction = presentation.action
+        nextButton.text = presentation.actionLabel.orEmpty()
+        nextButton.visibility = if (presentation.action != null) View.VISIBLE else View.GONE
+        disableRow.visibility = if (enabled) View.VISIBLE else View.GONE
     }
-
-    private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
-    private fun color(@ColorRes resource: Int) = ContextCompat.getColor(context, resource)
 }

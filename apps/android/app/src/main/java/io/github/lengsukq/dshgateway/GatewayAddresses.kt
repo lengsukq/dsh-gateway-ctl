@@ -22,7 +22,7 @@ internal fun parseAddresses(json: String): Map<String, String> {
     }
 }
 
-internal class GatewayAddresses(context: Context, private val panel: GatewaySettingsView) {
+internal class GatewayAddresses(context: Context, private val panel: GatewayAddressPanel) {
     private val cache = context.getSharedPreferences("gateway_addresses", Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder().followRedirects(false).callTimeout(5, TimeUnit.SECONDS)

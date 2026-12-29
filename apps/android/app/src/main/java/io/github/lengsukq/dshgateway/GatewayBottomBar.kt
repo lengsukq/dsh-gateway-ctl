@@ -18,15 +18,9 @@ import androidx.core.view.ViewCompat
 internal enum class GatewayTab(val label: String, val icon: Int) {
     WORKBENCH("工作台", R.drawable.ic_tab_workbench),
     SESSION("会话", R.drawable.ic_tab_session),
-    CONNECTION("连接", R.drawable.ic_tab_connection),
     SETTINGS("设置", R.drawable.ic_tab_settings),
 }
 
-/**
- * A compact, floating, frosted dock. It is a navigation layer, not a toolbar:
- * it never carries actions, and it can fold down to the current destination
- * while content is being scrolled.
- */
 internal class GatewayBottomBar(context: Context) : FrameLayout(context) {
     var onSelect: (GatewayTab) -> Unit = {}
 
@@ -42,34 +36,26 @@ internal class GatewayBottomBar(context: Context) : FrameLayout(context) {
     private val labelViews = mutableMapOf<GatewayTab, TextView>()
     private val badges = mutableMapOf<GatewayTab, TextView>()
     private var selected = GatewayTab.WORKBENCH
-    private var minimized = false
     private var unread = 0
     private var indicatorPlaced = false
-    private var indicatorX = 0f
-    private var indicatorWidth = 0
+    fun setVertical(vertical: Boolean) {
+        row.orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        items.values.forEach { item ->
+            item.layoutParams = if (vertical) LinearLayout.LayoutParams(-1, 0, 1f)
+                else LinearLayout.LayoutParams(0, -1, 1f)
+        }
+        indicatorPlaced = false
+    }
 
     init {
         setWillNotDraw(true)
         clipChildren = false
         clipToPadding = false
-        dock.layoutParams = LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            tideDp(Tide.DOCK_HEIGHT),
-            Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM,
-        ).apply {
-            marginStart = tideDp(16)
-            marginEnd = tideDp(16)
-            bottomMargin = tideDp(10)
-        }
         dock.clipChildren = true
         dock.clipToOutline = true
         dock.clipToPadding = false
         dock.elevation = tideDp(10).toFloat()
-        addView(dock, LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM,
-        ))
+        addView(dock, LayoutParams(-1, -1))
         dock.addView(glass, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -89,7 +75,18 @@ internal class GatewayBottomBar(context: Context) : FrameLayout(context) {
         }
         updateDockBackground(radiusDp = 27)
         updateColors(animate = false)
-        addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeIndicator(false) }
+        row.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeIndicator(false) }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        if (row.orientation == LinearLayout.HORIZONTAL) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            return
+        }
+        // Keep the rail inside the space left by the soft keyboard.
+        val preferredHeight = tideDp(66) * items.size + row.paddingTop + row.paddingBottom
+        val height = View.resolveSize(preferredHeight, heightMeasureSpec)
+        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
     }
 
     private fun buildItem(tab: GatewayTab): LinearLayout {
@@ -102,12 +99,7 @@ internal class GatewayBottomBar(context: Context) : FrameLayout(context) {
             contentDescription = tab.label
             background = context.tideRippleOnly(24)
             setOnClickListener {
-                if (minimized) {
-                    setMinimized(false)
-                } else {
-                    select(tab)
-                    onSelect(tab)
-                }
+                onSelect(tab)
             }
         }
         val iconHolder = FrameLayout(context).apply {
@@ -128,17 +120,19 @@ internal class GatewayBottomBar(context: Context) : FrameLayout(context) {
             minimumWidth = tideDp(15)
             setPadding(tideDp(4), 0, tideDp(4), tideDp(1))
             background = context.tideRounded(R.color.brand, 9)
+            maxLines = 1
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             visibility = View.GONE
         }
         iconHolder.addView(badge, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             tideDp(15),
-            Gravity.TOP or Gravity.END,
+            Gravity.TOP or Gravity.START,
         ).apply {
-            topMargin = tideDp(-1)
-            marginEnd = tideDp(-5)
+            topMargin = tideDp(1)
+            marginStart = tideDp(46)
         })
-        column.addView(iconHolder, LinearLayout.LayoutParams(tideDp(34), tideDp(26)))
+        column.addView(iconHolder, LinearLayout.LayoutParams(tideDp(80), tideDp(26)))
         val label = TextView(context).apply {
             text = tab.label
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 11f)
@@ -163,58 +157,6 @@ internal class GatewayBottomBar(context: Context) : FrameLayout(context) {
         selected = tab
         updateColors(animate = true)
         placeIndicator(animate = true)
-    }
-
-    fun setMinimized(value: Boolean) {
-        if (minimized == value) return
-        minimized = value
-        GatewayTab.entries.forEach { tab ->
-            items.getValue(tab).visibility = if (!minimized || tab == selected) View.VISIBLE else View.GONE
-            if (!minimized) {
-                (items.getValue(tab).layoutParams as LinearLayout.LayoutParams).apply {
-                    width = 0
-                    weight = 1f
-                }
-            }
-        }
-        if (minimized) {
-            val item = items.getValue(selected)
-            (item.layoutParams as LinearLayout.LayoutParams).apply {
-                width = ViewGroup.LayoutParams.WRAP_CONTENT
-                weight = 0f
-            }
-            item.setPadding(tideDp(16), 0, tideDp(16), 0)
-        } else {
-            GatewayTab.entries.forEach { tab ->
-                items.getValue(tab).setPadding(0, 0, 0, 0)
-            }
-        }
-        val params = dock.layoutParams as LayoutParams
-        params.width = if (minimized) tideDp(132) else ViewGroup.LayoutParams.MATCH_PARENT
-        params.height = tideDp(if (minimized) 42 else Tide.DOCK_HEIGHT)
-        params.gravity = Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
-        params.marginStart = tideDp(if (minimized) 0 else 16)
-        params.marginEnd = tideDp(if (minimized) 0 else 16)
-        dock.layoutParams = params
-        if (minimized) {
-            indicator.visibility = View.GONE
-            row.setPadding(0, 0, 0, 0)
-        } else {
-            indicator.visibility = View.VISIBLE
-            row.setPadding(tideDp(3), tideDp(3), tideDp(3), tideDp(3))
-        }
-        updateDockBackground(radiusDp = if (minimized) 21 else 27)
-        updateColors(animate = false)
-        if (minimized && !Tide.motionEnabled()) {
-            invalidate()
-        } else if (Tide.motionEnabled()) {
-            dock.alpha = 0.86f
-            dock.animate().alpha(1f).setDuration(Tide.MOTION_QUICK).start()
-        }
-        if (!minimized) {
-            dock.post { placeIndicator(false) }
-        }
-        dock.post { glass.scheduleRefresh(24) }
     }
 
     fun setUnread(count: Int) {
@@ -259,39 +201,30 @@ internal class GatewayBottomBar(context: Context) : FrameLayout(context) {
     private fun placeIndicator(animate: Boolean) {
         if (indicator.visibility != View.VISIBLE) return
         val item = items.getValue(selected)
-        if (item.width == 0 || row.width == 0) {
-            dock.post { placeIndicator(false) }
-            return
-        }
+        if (item.width == 0 || item.height == 0) return
         val targetWidth = (item.width - tideDp(6)).coerceAtLeast(tideDp(24))
         val targetX = row.left + item.left + (item.width - targetWidth) / 2f
+        val targetY = (row.top + item.top).toFloat()
         val params = indicator.layoutParams as FrameLayout.LayoutParams
-        params.height = row.height - row.paddingTop - row.paddingBottom
-        params.topMargin = row.top + row.paddingTop
-        params.gravity = Gravity.TOP or Gravity.START
-        if (params.width != targetWidth) {
+        if (params.width != targetWidth || params.height != item.height) {
             params.width = targetWidth
+            params.height = item.height
+            params.gravity = Gravity.TOP or Gravity.LEFT
+            indicator.layoutParams = params
         }
-        indicator.layoutParams = params
-        if (!indicatorPlaced) {
-            indicatorPlaced = true
-            indicatorWidth = targetWidth
-            indicatorX = targetX
-            indicator.translationX = targetX
-            return
-        }
-        if (animate && Tide.motionEnabled()) {
+        if (indicatorPlaced && animate && Tide.motionEnabled()) {
             indicator.animate()
                 .translationX(targetX)
+                .translationY(targetY)
                 .setDuration(Tide.MOTION_EMPHASIS)
                 .setInterpolator(PathInterpolator(0.2f, 0.7f, 0.2f, 1f))
                 .start()
         } else {
             indicator.animate().cancel()
             indicator.translationX = targetX
+            indicator.translationY = targetY
         }
-        indicatorX = targetX
-        indicatorWidth = targetWidth
+        indicatorPlaced = true
     }
 
 }

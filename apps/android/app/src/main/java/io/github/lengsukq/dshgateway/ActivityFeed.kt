@@ -50,6 +50,15 @@ internal data class ActivitySnapshot(
         TaskFilter.ENDED -> tasks.filter { it.state != "needs_input" && it.state != "running" }
     }.sortedWith(compareBy<ActivityTask> { taskPriority(it.state) }.thenByDescending { it.updatedAt.orEmpty() })
 
+    fun searchTasks(filter: TaskFilter, query: String, newestFirst: Boolean): List<ActivityTask> {
+        val keyword = query.trim()
+        val matches = tasksFor(filter).filter { task ->
+            keyword.isEmpty() || listOfNotNull(task.title, task.workspace, task.tool, task.lastReply)
+                .any { it.contains(keyword, ignoreCase = true) }
+        }
+        return if (newestFirst) matches.sortedByDescending { it.updatedAt.orEmpty() } else matches
+    }
+
     companion object {
         fun fromJson(raw: String): ActivitySnapshot {
             val root = JSONObject(raw)

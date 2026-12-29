@@ -10,6 +10,10 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -24,6 +28,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.view.animation.PathInterpolator
 import android.webkit.CookieManager
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -65,6 +70,7 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_PENDING_SESSION = "pending_session_id"
         private const val STATE_SETUP = "showing_setup"
         private const val STATE_MANUAL = "showing_manual"
+        private const val CONNECTION_PAGE = "CONNECTION"
         private const val STATE_TAB = "selected_tab"
         private const val STATE_FILTER = "workbench_filter"
         private const val LOGIN_PATH = "/__gw/login"
@@ -97,8 +103,33 @@ class MainActivity : AppCompatActivity() {
     private var openFallbackAttempted = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var statusReceiverRegistered = false
+    private var networkCallbackRegistered = false
+    private var lastRouteSyncAtMs = 0L
     private var notificationStartFailed = false
     private var enterWorkbenchOnReady = true
+
+    private val networkRecoveryRunnable = Runnable {
+        if (!inForeground) return@Runnable
+        val base = serverBaseUrl ?: return@Runnable
+        syncRoutes(base, force = true)
+        if (webContainer.visibility == View.VISIBLE && pageProblem == WebProblem.NETWORK) {
+            recoverWebPage()
+        }
+    }
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            handler.removeCallbacks(networkRecoveryRunnable)
+            handler.postDelayed(networkRecoveryRunnable, 700L)
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            if (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                handler.removeCallbacks(networkRecoveryRunnable)
+                handler.postDelayed(networkRecoveryRunnable, 700L)
+            }
+        }
+    }
 
     private enum class WebProblem(val title: String, val detail: String) {
         NETWORK("无法打开网关", "检查手机网络和网关是否在线，再试一次。"),
@@ -114,6 +145,12 @@ class MainActivity : AppCompatActivity() {
             refreshToolbar()
         }
     }
+
+    private val downloads by lazy { DownloadCenter(this) { directoryPicker.launch(null) } }
+    private val directoryPicker: androidx.activity.result.ActivityResultLauncher<Uri?> =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri != null) downloads.directory(uri)
+        }
 
     private val scanLauncher = registerForActivityResult(ScanContract()) { result ->
         if (result.contents != null) handleScannedText(result.contents)
@@ -178,30 +215,54 @@ class MainActivity : AppCompatActivity() {
         configureWebView()
         setupListeners()
         registerStatusReceiver()
+        registerNetworkCallback()
         pendingSessionId = savedInstanceState?.getString(STATE_PENDING_SESSION)
         serverBaseUrl = GatewayPrefs.serverBaseUrl(this)
         handleSessionIntent(intent)
-        if (serverBaseUrl != null) {
-            showWebPanel()
-            webView.loadUrl("${serverBaseUrl}/")
-        } else {
-            showSetupPanel()
+        val savedBase = serverBaseUrl
+        val savedCookie = if (savedBase != null) GatewayPrefs.cookieHeader(this) else null
+        if (savedBase != null && !savedCookie.isNullOrBlank()) {
+            restoreWebViewCookie(savedBase, savedCookie)
         }
-        if (savedInstanceState?.getBoolean(STATE_SETUP) == true) {
-            showSetupPanel(
-                manual = savedInstanceState.getBoolean(STATE_MANUAL),
-                preserveInput = true,
-            )
-        } else if (serverBaseUrl != null && savedInstanceState != null) {
-            when (savedInstanceState.getString(STATE_TAB)) {
-                GatewayTab.WORKBENCH.name -> showWorkbench()
-                GatewayTab.CONNECTION.name -> showConnection()
-                GatewayTab.SETTINGS.name -> showSettings()
-                GatewayTab.SESSION.name -> {
+        if (savedInstanceState == null) {
+            when {
+                savedBase != null && pendingSessionId == null && !savedCookie.isNullOrBlank() -> {
                     enterWorkbenchOnReady = false
+                    showWorkbench()
+                    syncRoutes(savedBase, force = true)
+                }
+                savedBase != null -> {
                     showWebPanel()
+                    webView.loadUrl("${savedBase}/")
+                }
+                else -> showSetupPanel()
+            }
+        } else if (savedBase != null) {
+            if (savedInstanceState.getBoolean(STATE_SETUP)) {
+                showSetupPanel(
+                    manual = savedInstanceState.getBoolean(STATE_MANUAL),
+                    preserveInput = true,
+                )
+            } else {
+                when (savedInstanceState.getString(STATE_TAB)) {
+                    GatewayTab.WORKBENCH.name -> showWorkbench()
+                    CONNECTION_PAGE -> showConnection()
+                    GatewayTab.SETTINGS.name -> showSettings()
+                    GatewayTab.SESSION.name -> {
+                        enterWorkbenchOnReady = false
+                        showWebPanel()
+                    }
+                    else -> {
+                        if (!savedCookie.isNullOrBlank()) showWorkbench()
+                        else {
+                            showWebPanel()
+                            webView.loadUrl("${savedBase}/")
+                        }
+                    }
                 }
             }
+        } else {
+            showSetupPanel()
         }
         savedInstanceState?.getString(STATE_FILTER)?.let { name ->
             TaskFilter.entries.firstOrNull { it.name == name }?.let { workbenchPanel.setFilter(it) }
@@ -214,7 +275,8 @@ class MainActivity : AppCompatActivity() {
                         isEnabled = false
                         onBackPressedDispatcher.onBackPressed()
                     }
-                    settingsPanel.visibility == View.VISIBLE || connectionPanel.visibility == View.VISIBLE -> showWorkbench()
+                    connectionPanel.visibility == View.VISIBLE -> showSettings()
+                    settingsPanel.visibility == View.VISIBLE -> showWorkbench()
                     setupPanel.visibility == View.VISIBLE ->
                         if (findViewById<View>(R.id.manual_form).visibility == View.VISIBLE) showManualForm(false)
                         else if (serverBaseUrl != null) showWebPanel() else finish()
@@ -244,14 +306,17 @@ class MainActivity : AppCompatActivity() {
         outState.putString(STATE_PENDING_SESSION, pendingSessionId)
         outState.putBoolean(STATE_SETUP, setupPanel.visibility == View.VISIBLE)
         outState.putBoolean(STATE_MANUAL, findViewById<View>(R.id.manual_form).visibility == View.VISIBLE)
-        currentTab?.let { outState.putString(STATE_TAB, it.name) }
+        currentTab?.let { outState.putString(STATE_TAB, if (connectionPanel.visibility == View.VISIBLE) CONNECTION_PAGE else it.name) }
         outState.putString(STATE_FILTER, workbenchPanel.filter().name)
     }
 
     override fun onResume() {
         super.onResume()
         inForeground = true
-        if (serverBaseUrl != null) syncWebSession()
+        serverBaseUrl?.let {
+            syncWebSession()
+            syncRoutes(it, force = false)
+        }
         if (workbenchPanel.visibility == View.VISIBLE) workbenchPanel.start()
         ensureNotificationService(force = false)
         refreshToolbar()
@@ -272,6 +337,7 @@ class MainActivity : AppCompatActivity() {
             try { unregisterReceiver(statusReceiver) } catch (_: IllegalArgumentException) { /* already gone */ }
             statusReceiverRegistered = false
         }
+        unregisterNetworkCallback()
         addresses.stop()
         workbenchPanel.stop()
         uploadExecutor.shutdownNow()
@@ -296,12 +362,16 @@ class MainActivity : AppCompatActivity() {
             onOpenSession = ::openSessionFromWorkbench
             onOpenConnection = { showConnection() }
             onUnreadChange = { count -> if (::bottomNav.isInitialized) bottomNav.setUnread(count) }
-            onScrollChanged = ::handleScrollChange
+            onScrollChanged = { _, _ -> bottomNav.requestBackdropRefresh() }
         }
         rootView.addView(workbenchPanel, FrameLayout.LayoutParams(-1, -1))
         connectionPanel = GatewayConnectionView(this).apply {
             visibility = View.GONE
-            onRefreshAddresses = { serverBaseUrl?.let { addresses.refresh(it) } }
+            onRefreshAddresses = { serverBaseUrl?.let { addresses.refresh(it, silent = false) } }
+            onAutoChanged = { enabled ->
+                addresses.automatic = enabled
+                if (enabled) serverBaseUrl?.let { addresses.refresh(it, silent = false) }
+            }
             onPickAddress = { target ->
                 val base = serverBaseUrl
                 if (base == null) showSetupPanel(manual = true)
@@ -311,10 +381,16 @@ class MainActivity : AppCompatActivity() {
             onManual = { showSetupPanel(manual = true) }
             onScan = ::launchScanner
             onLogin = ::showGatewayLogin
-            onScrollChanged = ::handleScrollChange
+            onScrollChanged = { _, _ -> bottomNav.requestBackdropRefresh() }
         }
         rootView.addView(connectionPanel, FrameLayout.LayoutParams(-1, -1))
+        addresses.onBestRoute = { best ->
+            if (best != serverBaseUrl) switchRouteSmoothly(best)
+        }
+        connectionPanel.setAutoEnabled(addresses.automatic)
         settingsPanel = GatewaySettingsView(this).apply {
+            onDownloads = { downloads.show() }
+            onOpenConnection = { showConnection() }
             visibility = View.GONE
             onRefreshSession = {
                 showWebPanel()
@@ -324,32 +400,58 @@ class MainActivity : AppCompatActivity() {
             onSystemNotificationSettings = ::openNotificationSettings
             onBatterySettings = ::openBatteryOptimizationSettings
             onClearLogin = ::confirmClearLocalLogin
-            onScrollChanged = ::handleScrollChange
+            onScrollChanged = { _, _ -> bottomNav.requestBackdropRefresh() }
         }
         rootView.addView(settingsPanel, FrameLayout.LayoutParams(-1, -1))
-        (webContainer.layoutParams as? FrameLayout.LayoutParams)?.bottomMargin = dp(68)
         bottomNav = GatewayBottomBar(this).apply {
             visibility = View.GONE
             onSelect = ::selectGatewayTab
         }
-        rootView.addView(bottomNav, FrameLayout.LayoutParams(-1, dp(64), Gravity.BOTTOM))
-        webView.setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
-            handleScrollChange(scrollY, scrollY - oldScrollY)
-        }
+        rootView.addView(bottomNav)
+        updateNavigationLayout(resources.configuration.screenWidthDp)
     }
 
-    private fun handleScrollChange(scrollY: Int, deltaY: Int) {
-        if (!::bottomNav.isInitialized || bottomNav.visibility != View.VISIBLE) return
-        when {
-            scrollY <= 8 -> bottomNav.setMinimized(false)
-            deltaY > 14 -> bottomNav.setMinimized(true)
-            deltaY < -14 -> bottomNav.setMinimized(false)
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        updateNavigationLayout(newConfig.screenWidthDp)
+    }
+
+    private var sideNavigation = false
+
+    private fun updateNavigationLayout(widthDp: Int) {
+        sideNavigation = widthDp >= 600
+        bottomNav.setVertical(sideNavigation)
+        bottomNav.layoutParams = if (sideNavigation) {
+            FrameLayout.LayoutParams(dp(86), -2, Gravity.LEFT or Gravity.CENTER_VERTICAL)
+        } else {
+            FrameLayout.LayoutParams(-1, dp(64), Gravity.BOTTOM)
         }
-        bottomNav.requestBackdropRefresh()
+        val contentInset = if (sideNavigation) dp(94) else 0
+        for (panel in listOf(webContainer, workbenchPanel, settingsPanel, connectionPanel)) {
+            val params = panel.layoutParams as FrameLayout.LayoutParams
+            params.leftMargin = contentInset
+            panel.layoutParams = params
+        }
+        updateSessionNavigation()
+    }
+
+    private var keyboardVisible = false
+
+    private fun updateSessionNavigation() {
+        if (currentTab != GatewayTab.SESSION) return
+        bottomNav.visibility = if (keyboardVisible && !sideNavigation) View.GONE else View.VISIBLE
+        val params = webContainer.layoutParams as FrameLayout.LayoutParams
+        val margin = if (keyboardVisible || sideNavigation) 0 else dp(68)
+        if (params.bottomMargin != margin) {
+            params.bottomMargin = margin
+            webContainer.layoutParams = params
+        }
     }
 
     private fun applyWindowInsets() {
         ViewCompat.setOnApplyWindowInsetsListener(rootView) { view, insets ->
+            keyboardVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
+            updateSessionNavigation()
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime() or
                     WindowInsetsCompat.Type.displayCutout(),
@@ -431,6 +533,16 @@ class MainActivity : AppCompatActivity() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return false
                 val scheme = uri.scheme?.lowercase()
+                if (scheme == "dshapk") {
+                    val base = serverBaseUrl?.toHttpUrlOrNull()
+                    val path = if (uri.isHierarchical) uri.getQueryParameter("path") else null
+                    if (uri.host == "download" && request.isForMainFrame && request.hasGesture() &&
+                        base != null && view?.url?.toHttpUrlOrNull()?.resolve("/") == base.resolve("/") && !path.isNullOrEmpty()) {
+                        val target = base.newBuilder().encodedPath("/api/file").query(null).addQueryParameter("path",path).build()
+                        downloads.offer(target.toString(),null,null,serverBaseUrl)
+                    }
+                    return true
+                }
                 val currentHost = serverBaseUrl?.let { GatewayUrl.hostOf(it) }
                 if (scheme == "about" || scheme == "data" || scheme == "blob" || scheme == "javascript") {
                     return false
@@ -453,12 +565,21 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 if (pageProblem != null) return
+                val origin = serverBaseUrl?.toHttpUrlOrNull()?.resolve("/")
+                if (origin != null && url?.toHttpUrlOrNull()?.resolve("/") == origin) {
+                    val script = assets.open("file-actions.js").bufferedReader().use { it.readText() }
+                    webView.evaluateJavascript("if(location.origin+'/'===${JSONObject.quote(origin.toString())}) { $script }", null)
+                }
                 pageLoaded = true
                 pageProgress.progress = 100
                 syncWebSession()
                 ensureNotificationService(force = false)
                 attemptOpenPendingSession()
                 val path = url?.let { Uri.parse(it).path }.orEmpty()
+                if (path != LOGIN_PATH && path != PAIR_PATH &&
+                    GatewayUrl.hasGatewayCredential(GatewayPrefs.cookieHeader(this@MainActivity).orEmpty())) {
+                    serverBaseUrl?.let { syncRoutes(it, force = false) }
+                }
                 if (pendingSessionId == null && enterWorkbenchOnReady &&
                     settingsPanel.visibility != View.VISIBLE && connectionPanel.visibility != View.VISIBLE &&
                     path != LOGIN_PATH && path != PAIR_PATH &&
@@ -524,13 +645,8 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        webView.setDownloadListener { url, _, _, _, _ ->
-            try {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-            } catch (error: Exception) {
-                Log.w(TAG, "download could not be handed to a browser", error)
-                Toast.makeText(this, "无法打开下载链接", Toast.LENGTH_SHORT).show()
-            }
+        webView.setDownloadListener { url, _, disposition, mime, _ ->
+            downloads.offer(url, disposition, mime, serverBaseUrl)
         }
     }
 
@@ -608,21 +724,67 @@ class MainActivity : AppCompatActivity() {
             CookieManager.getInstance().getCookie("$base/"),
         )
         val previous = GatewayPrefs.cookieHeader(this) ?: ""
+        if (cookie.isBlank()) {
+            if (previous.isNotBlank()) restoreWebViewCookie(base, previous)
+            return
+        }
         if (cookie == previous) return
-        if (!GatewayPrefs.saveCookie(this, cookie.ifBlank { null })) {
+        if (!GatewayPrefs.saveCookie(this, cookie)) {
             Toast.makeText(this, "无法保存加密登录状态，请重试。", Toast.LENGTH_LONG).show()
             return
         }
         CookieManager.getInstance().flush()
         GatewayPrefs.setLastSeq(this, -1L)
-        if (cookie.isBlank()) {
-            NotificationService.stop(this)
-            GatewayPrefs.setNotificationStatus(this, NotificationService.STATUS_DISABLED)
-            refreshToolbar()
-            return
-        }
         refreshToolbar()
         if (GatewayPrefs.notificationsEnabled(this)) ensureNotificationService(force = true)
+    }
+
+    private fun restoreWebViewCookie(base: String, cookieHeader: String) {
+        val manager = CookieManager.getInstance()
+        val secure = base.startsWith("https://")
+        for (part in cookieHeader.split(';')) {
+            val item = part.trim()
+            if (item.isEmpty()) continue
+            val attrs = buildString {
+                append(item).append("; Path=/; HttpOnly; SameSite=Lax")
+                if (secure) append("; Secure")
+            }
+            manager.setCookie("$base/", attrs)
+        }
+        manager.flush()
+    }
+
+    private fun syncRoutes(base: String, force: Boolean) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!force && now - lastRouteSyncAtMs < 20_000L) return
+        if (connectionPanel.visibility == View.VISIBLE) return
+        lastRouteSyncAtMs = now
+        addresses.refresh(base, silent = true)
+    }
+
+    private fun registerNetworkCallback() {
+        if (networkCallbackRegistered) return
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        try {
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(request, networkCallback)
+            networkCallbackRegistered = true
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "could not register network callback", error)
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        if (!networkCallbackRegistered) return
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        try {
+            cm.unregisterNetworkCallback(networkCallback)
+        } catch (_: IllegalArgumentException) {
+        } finally {
+            networkCallbackRegistered = false
+        }
     }
 
     private fun ensureNotificationService(force: Boolean) {
@@ -794,11 +956,11 @@ class MainActivity : AppCompatActivity() {
     private fun switchServer(base: String) {
         if (base == serverBaseUrl) return
         NotificationService.stop(this)
-        GatewayPrefs.saveCookie(this, null)
         GatewayPrefs.setLastSeq(this, -1L)
         GatewayPrefs.setNotificationStatus(this, NotificationService.STATUS_DISABLED)
         GatewayPrefs.setServerBaseUrl(this, base)
         serverBaseUrl = base
+        GatewayPrefs.cookieHeader(this)?.let { restoreWebViewCookie(base, it) }
         pendingSessionId = null
         pageLoaded = false
         webView.stopLoading()
@@ -806,8 +968,26 @@ class MainActivity : AppCompatActivity() {
         refreshToolbar()
     }
 
+    private fun switchRouteSmoothly(best: String) {
+        if (best == serverBaseUrl) return
+        switchServer(best)
+        ensureNotificationService(force = true)
+        if (workbenchPanel.visibility == View.VISIBLE) {
+            workbenchPanel.stop()
+            workbenchPanel.start()
+        }
+        if (connectionPanel.visibility == View.VISIBLE) {
+            connectionPanel.showMessage("已自动切换到延迟最低的地址：${best.substringAfter("://")}")
+            addresses.refresh(best, silent = true)
+        }
+        if (webContainer.visibility == View.VISIBLE || pageProblem == WebProblem.NETWORK || webView.url != null) {
+            pageProblemUrl = null
+            renderWebProblem(null)
+            webView.loadUrl("$best/")
+        }
+    }
+
     private fun showWebPanel() {
-        addresses.stop()
         workbenchPanel.stop()
         connectionPanel.visibility = View.GONE
         settingsPanel.visibility = View.GONE
@@ -815,11 +995,16 @@ class MainActivity : AppCompatActivity() {
         workbenchPanel.visibility = View.GONE
         webContainer.visibility = View.VISIBLE
         bottomNav.visibility = View.VISIBLE
-        bottomNav.setMinimized(false)
         bottomNav.select(GatewayTab.SESSION)
         currentTab = GatewayTab.SESSION
+        updateSessionNavigation()
         bottomNav.setBackdropSource(null)
         revealPage(webContainer)
+        val base = serverBaseUrl
+        if (base != null && webView.url == null) {
+            GatewayPrefs.cookieHeader(this)?.let { restoreWebViewCookie(base, it) }
+            webView.loadUrl("$base/")
+        }
     }
 
     private fun showWorkbench() {
@@ -827,14 +1012,12 @@ class MainActivity : AppCompatActivity() {
             showSetupPanel()
             return
         }
-        addresses.stop()
         connectionPanel.visibility = View.GONE
         settingsPanel.visibility = View.GONE
         setupPanel.visibility = View.GONE
         webContainer.visibility = View.GONE
         workbenchPanel.visibility = View.VISIBLE
         bottomNav.visibility = View.VISIBLE
-        bottomNav.setMinimized(false)
         bottomNav.select(GatewayTab.WORKBENCH)
         currentTab = GatewayTab.WORKBENCH
         bottomNav.setBackdropSource(workbenchPanel)
@@ -849,7 +1032,6 @@ class MainActivity : AppCompatActivity() {
                 enterWorkbenchOnReady = false
                 showWebPanel()
             }
-            GatewayTab.CONNECTION -> showConnection()
             GatewayTab.SETTINGS -> showSettings()
         }
     }
@@ -925,13 +1107,13 @@ class MainActivity : AppCompatActivity() {
         workbenchPanel.visibility = View.GONE
         settingsPanel.visibility = View.GONE
         connectionPanel.visibility = View.VISIBLE
+        connectionPanel.setAutoEnabled(addresses.automatic)
         bottomNav.visibility = View.VISIBLE
-        bottomNav.setMinimized(false)
-        bottomNav.select(GatewayTab.CONNECTION)
-        currentTab = GatewayTab.CONNECTION
+        bottomNav.select(GatewayTab.SETTINGS)
+        currentTab = GatewayTab.SETTINGS
         bottomNav.setBackdropSource(connectionPanel)
         revealPage(connectionPanel)
-        addresses.refresh(base)
+        addresses.refresh(base, silent = false)
         refreshToolbar()
     }
 
@@ -942,14 +1124,12 @@ class MainActivity : AppCompatActivity() {
         }
         enterWorkbenchOnReady = false
         workbenchPanel.stop()
-        addresses.stop()
         webContainer.visibility = View.GONE
         setupPanel.visibility = View.GONE
         workbenchPanel.visibility = View.GONE
         connectionPanel.visibility = View.GONE
         settingsPanel.visibility = View.VISIBLE
         bottomNav.visibility = View.VISIBLE
-        bottomNav.setMinimized(false)
         bottomNav.select(GatewayTab.SETTINGS)
         currentTab = GatewayTab.SETTINGS
         bottomNav.setBackdropSource(settingsPanel)
@@ -1015,7 +1195,7 @@ class MainActivity : AppCompatActivity() {
             onConfirm = {
                 addresses.clear()
                 disableNotifications()
-                GatewayPrefs.saveCookie(this, null)
+                GatewayPrefs.clearLogins(this)
                 GatewayPrefs.setLastSeq(this, -1L)
                 val cookies = CookieManager.getInstance()
                 pendingSessionId = null

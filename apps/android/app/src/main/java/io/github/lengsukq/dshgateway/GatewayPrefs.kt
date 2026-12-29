@@ -22,6 +22,9 @@ object GatewayPrefs {
     private const val KEY_LAST_SEQ = "notifications_last_seq"
     private const val KEY_STATUS = "notification_status"
     private const val KEY_COOKIE_SEALED = "gateway_cookie_header_sealed"
+    private const val PREFIX_LOGIN = "login:"
+    private const val PREFIX_GATEWAY_ID = "gwid:"
+    private const val PREFIX_GATEWAY_CRED = "gwcred:"
     private const val KEY_ALIAS = "dsh_gateway_cookie_key"
     private const val KEYSTORE = "AndroidKeyStore"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
@@ -77,7 +80,17 @@ object GatewayPrefs {
         prefs(context).getString(KEY_SERVER, null)?.takeIf { it.isNotBlank() }
 
     fun setServerBaseUrl(context: Context, value: String?) {
-        prefs(context).edit().apply {
+        val old = serverBaseUrl(context)
+        if (old == value) return
+        val store = prefs(context)
+        store.edit().apply {
+            if (old != null) {
+                val current = store.getString(KEY_COOKIE_SEALED, null)
+                if (!current.isNullOrBlank()) putString("$PREFIX_LOGIN$old", current)
+            }
+            val next = if (value != null) store.getString("$PREFIX_LOGIN$value", null) else null
+            if (!next.isNullOrBlank()) putString(KEY_COOKIE_SEALED, next)
+            else remove(KEY_COOKIE_SEALED)
             if (value == null) remove(KEY_SERVER) else putString(KEY_SERVER, value)
         }.apply()
     }
@@ -110,6 +123,59 @@ object GatewayPrefs {
         prefs(context).edit().putString(KEY_STATUS, status).apply()
     }
 
+    fun gatewayId(context: Context, base: String): String? =
+        prefs(context).getString("$PREFIX_GATEWAY_ID$base", null)?.takeIf { it.isNotBlank() }
+
+    fun setGatewayId(context: Context, base: String, id: String?) {
+        if (id.isNullOrBlank()) return
+        val store = prefs(context)
+        val editor = store.edit().putString("$PREFIX_GATEWAY_ID$base", id)
+        val existingLogin = store.getString("$PREFIX_LOGIN$base", null)
+            ?: if (base == serverBaseUrl(context)) store.getString(KEY_COOKIE_SEALED, null) else null
+        if (!existingLogin.isNullOrBlank()) {
+            editor.putString("$PREFIX_GATEWAY_CRED$id", existingLogin)
+        }
+        editor.apply()
+    }
+
+    fun savedLogin(context: Context, base: String): String? {
+        if (base == serverBaseUrl(context)) return cookieHeader(context)
+        return prefs(context).getString("$PREFIX_LOGIN$base", null)?.let(::unseal)?.takeIf { it.isNotBlank() }
+    }
+
+    fun credentialForGateway(context: Context, gatewayId: String?): String? {
+        if (gatewayId.isNullOrBlank()) return null
+        return prefs(context).getString("$PREFIX_GATEWAY_CRED$gatewayId", null)
+            ?.let(::unseal)
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    fun promoteLogin(context: Context, base: String, cookieHeader: String): Boolean {
+        if (cookieHeader.isBlank()) return false
+        val sealed = seal(cookieHeader) ?: return false
+        val store = prefs(context)
+        val gwId = gatewayId(context, base)
+        store.edit().apply {
+            putString("$PREFIX_LOGIN$base", sealed)
+            if (base == serverBaseUrl(context)) putString(KEY_COOKIE_SEALED, sealed)
+            if (gwId != null) putString("$PREFIX_GATEWAY_CRED$gwId", sealed)
+        }.apply()
+        return true
+    }
+
+    fun clearLogins(context: Context) {
+        val store = prefs(context)
+        val editor = store.edit().remove(KEY_COOKIE_SEALED)
+        store.all.keys
+            .filter {
+                it.startsWith(PREFIX_LOGIN) ||
+                    it.startsWith(PREFIX_GATEWAY_ID) ||
+                    it.startsWith(PREFIX_GATEWAY_CRED)
+            }
+            .forEach { editor.remove(it) }
+        editor.apply()
+    }
+
     fun cookieHeader(context: Context): String? {
         val sealed = prefs(context).getString(KEY_COOKIE_SEALED, null)?.takeIf { it.isNotBlank() } ?: return null
         return unseal(sealed)?.takeIf { it.isNotBlank() }
@@ -117,12 +183,19 @@ object GatewayPrefs {
 
     /** Returns false when the Android Keystore could not encrypt the value. */
     fun saveCookie(context: Context, cookieHeader: String?): Boolean {
-        val editor = prefs(context).edit()
+        val store = prefs(context)
+        val editor = store.edit()
+        val origin = serverBaseUrl(context)
+        val gwId = origin?.let { gatewayId(context, it) }
         if (cookieHeader.isNullOrBlank()) {
+            if (origin != null) editor.remove("$PREFIX_LOGIN$origin")
+            if (gwId != null) editor.remove("$PREFIX_GATEWAY_CRED$gwId")
             editor.remove(KEY_COOKIE_SEALED)
         } else {
             val sealed = seal(cookieHeader) ?: return false
             editor.putString(KEY_COOKIE_SEALED, sealed)
+            if (origin != null) editor.putString("$PREFIX_LOGIN$origin", sealed)
+            if (gwId != null) editor.putString("$PREFIX_GATEWAY_CRED$gwId", sealed)
         }
         editor.apply()
         return true

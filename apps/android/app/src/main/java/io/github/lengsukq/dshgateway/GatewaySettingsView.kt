@@ -21,12 +21,9 @@ internal data class NotificationPresentation(
     val action: (() -> Unit)? = null,
 )
 
-/**
- * Local preferences: notification connectivity and account cleanup. Connection
- * switching lives in its own destination now, so the two no longer borrow a
- * single popup screen.
- */
 internal class GatewaySettingsView(context: Context) : FrameLayout(context) {
+    var onDownloads: () -> Unit = {}
+    var onOpenConnection: () -> Unit = {}
     var onRefreshSession: () -> Unit = {}
     var onDisableNotifications: () -> Unit = {}
     var onSystemNotificationSettings: () -> Unit = {}
@@ -49,19 +46,11 @@ internal class GatewaySettingsView(context: Context) : FrameLayout(context) {
         addView(page, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         page.onScrollChanged = { scrollY, deltaY -> onScrollChanged(scrollY, deltaY) }
         page.attachCollapsedHeader("设置")
-        buildHeader()
-        buildNotificationCard()
+        page.column.addView(context.tideDisplay("设置"))
         buildGatewayCard()
+        buildNotificationCard()
         buildDataCard()
         buildFooter()
-    }
-
-    private fun buildHeader() {
-        val header = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        header.addView(context.tideDisplay("设置"))
-        hostView.setPadding(0, tideDp(7), 0, 0)
-        header.addView(hostView)
-        page.column.addView(header)
     }
 
     private fun buildNotificationCard() {
@@ -145,6 +134,9 @@ internal class GatewaySettingsView(context: Context) : FrameLayout(context) {
             background = context.tideRounded(R.color.surface, Tide.CARD_RADIUS, R.color.border)
             setPadding(tideDp(10), tideDp(10), tideDp(10), tideDp(10))
         }
+        card.addView(rowItem(android.R.drawable.stat_sys_download_done, "下载中心", context.tideCaption("队列、记录与保存目录")) { onDownloads() })
+        card.addView(rowItem(R.drawable.ic_server, "管理连接", hostView) { onOpenConnection() })
+        card.addView(rowDivider(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, tideDp(1)))
         card.addView(rowItem(R.drawable.ic_panel_refresh, "刷新会话页面") { onRefreshSession() }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -215,6 +207,7 @@ internal class GatewaySettingsView(context: Context) : FrameLayout(context) {
     private fun rowItem(
         @DrawableRes icon: Int,
         title: String,
+        subtitle: TextView? = null,
         click: () -> Unit,
     ): View = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -231,9 +224,16 @@ internal class GatewaySettingsView(context: Context) : FrameLayout(context) {
         }
         iconHolder.addView(context.tideIcon(icon, 19, R.color.brand), FrameLayout.LayoutParams(tideDp(19), tideDp(19), Gravity.CENTER))
         addView(iconHolder, LinearLayout.LayoutParams(tideDp(36), tideDp(36)))
-        addView(context.tideText(title, 15f, R.color.text_primary, 500).apply {
-            setPadding(tideDp(11), 0, 0, 0)
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val labels = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(tideDp(11), 0, tideDp(6), 0)
+            addView(context.tideText(title, 15f, R.color.text_primary, 500))
+            subtitle?.let {
+                it.setPadding(0, tideDp(4), 0, 0)
+                addView(it)
+            }
+        }
+        addView(labels, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         addView(context.tideIcon(R.drawable.ic_chevron_right, 18, R.color.text_secondary))
     }
 

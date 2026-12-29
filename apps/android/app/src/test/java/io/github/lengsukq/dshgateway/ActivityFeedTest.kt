@@ -51,4 +51,13 @@ class ActivityFeedTest {
         assertEquals(SnapshotFreshness.UNAVAILABLE, unknown.freshness)
         assertTrue(unknown.readEventIds.isEmpty())
     }
+
+    @Test fun searchRespectsStatusAndOrdering() {
+        val feed = ActivitySnapshot.fromJson(sample)
+        assertEquals(listOf("s1"), feed.searchTasks(TaskFilter.ALL, " BASH ", false).map { it.sessionId })
+        assertTrue(feed.searchTasks(TaskFilter.ENDED, "审批", true).isEmpty())
+        val reversed = feed.copy(tasks = feed.tasks.map { if (it.sessionId == "s2") it.copy(updatedAt = "2026-12-28T00:00:00Z") else it })
+        assertEquals("s2", reversed.searchTasks(TaskFilter.ALL, "", true).first().sessionId)
+        assertEquals("s1", reversed.searchTasks(TaskFilter.ALL, "", false).first().sessionId)
+    }
 }

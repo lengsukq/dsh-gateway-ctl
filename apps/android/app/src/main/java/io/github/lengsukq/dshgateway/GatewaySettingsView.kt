@@ -134,7 +134,8 @@ internal class GatewaySettingsView(context: Context) : FrameLayout(context) {
             background = context.tideRounded(R.color.surface, Tide.CARD_RADIUS, R.color.border)
             setPadding(tideDp(10), tideDp(10), tideDp(10), tideDp(10))
         }
-        card.addView(rowItem(android.R.drawable.stat_sys_download_done, "下载中心", context.tideCaption("队列、记录与保存目录")) { onDownloads() })
+        card.addView(rowItem(R.drawable.ic_download, "下载中心", context.tideCaption("队列、记录与保存目录")) { onDownloads() })
+        card.addView(rowDivider(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, tideDp(1)))
         card.addView(rowItem(R.drawable.ic_server, "管理连接", hostView) { onOpenConnection() })
         card.addView(rowDivider(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, tideDp(1)))
         card.addView(rowItem(R.drawable.ic_panel_refresh, "刷新会话页面") { onRefreshSession() }, LinearLayout.LayoutParams(

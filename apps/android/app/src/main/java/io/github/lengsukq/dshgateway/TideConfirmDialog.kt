@@ -2,8 +2,10 @@ package io.github.lengsukq.dshgateway
 
 import android.app.Dialog
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -14,6 +16,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.appcompat.widget.AppCompatButton
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 
 /** One confirmable decision, with a clear cancel and a verb on the confirming button. */
 internal class TideConfirmDialog(
@@ -40,9 +43,9 @@ internal class TideConfirmDialog(
             ViewGroup.LayoutParams.MATCH_PARENT,
         ))
         card.orientation = LinearLayout.VERTICAL
-        card.background = context.tideRounded(R.color.surface, 28, R.color.border)
+        card.background = context.tideRounded(R.color.surface, 28, R.color.glass_stroke)
         card.clipToOutline = true
-        card.elevation = context.tideDp(18).toFloat()
+        card.elevation = context.tideDp(20).toFloat()
         card.setPadding(context.tideDp(22), context.tideDp(22), context.tideDp(22), context.tideDp(18))
         val title = context.tideText(heading, 20f, R.color.text_primary, 700, lineSpacing = 1.16f)
         ViewCompat.setAccessibilityHeading(title, true)
@@ -80,6 +83,7 @@ internal class TideConfirmDialog(
             setMargins(margin, 0, margin, 0)
         })
         setContentView(root)
+        val night = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -87,6 +91,13 @@ internal class TideConfirmDialog(
             addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
             statusBarColor = Color.TRANSPARENT
             navigationBarColor = Color.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= 31) {
+                setBackgroundBlurRadius(context.tideDp(20))
+            }
+            WindowCompat.getInsetsController(this, root).apply {
+                isAppearanceLightStatusBars = !night
+                isAppearanceLightNavigationBars = !night
+            }
         }
         card.alpha = 0f
         card.scaleX = 0.96f

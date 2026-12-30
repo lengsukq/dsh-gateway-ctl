@@ -64,7 +64,7 @@ class GatewayScannerActivity : AppCompatActivity() {
             setImageResource(R.drawable.ic_panel_close)
             imageTintList = android.content.res.ColorStateList.valueOf(color(R.color.scanner_text))
             contentDescription = "取消扫描"
-            background = context.tideRounded(R.color.scanner_control, 24)
+            background = context.tideRipple(R.color.scanner_control, 24, R.color.glass_stroke)
             setPadding(dp(13), dp(13), dp(13), dp(13))
             setOnClickListener { finish() }
         }
@@ -74,7 +74,7 @@ class GatewayScannerActivity : AppCompatActivity() {
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = context.tideRounded(R.color.scanner_card, 28)
+            background = context.tideRounded(R.color.scanner_card, Tide.HERO_RADIUS, R.color.scanner_control)
             setPadding(dp(20), dp(18), dp(20), dp(14))
         }
         val title = TextView(this).apply {
@@ -87,7 +87,7 @@ class GatewayScannerActivity : AppCompatActivity() {
         }
         card.addView(title)
         card.addView(TextView(this).apply {
-            text = "在电脑端打开网关面板，把一次性二维码放进取景框。"
+            text = "将电脑端的配对码放入取景框。"
             textSize = 14f
             setTextColor(color(R.color.scanner_muted))
             setLineSpacing(0f, 1.35f)
@@ -99,8 +99,8 @@ class GatewayScannerActivity : AppCompatActivity() {
             isAllCaps = false
             stateListAnimator = null
             setTextColor(color(R.color.scanner_accent))
-            setBackgroundColor(Color.TRANSPARENT)
-            gravity = Gravity.CENTER_VERTICAL
+            background = context.tideRippleOnly(24)
+            gravity = Gravity.CENTER
             setPadding(0, dp(12), 0, dp(6))
             minHeight = dp(48)
             setOnClickListener {
@@ -198,7 +198,7 @@ private class ScanReticleView(context: Context) : View(context) {
         val left = (width - side) / 2f
         val top = (height - side) / 2f - height * 0.04f
         hole.set(left, top, left + side, top + side)
-        val radius = context.tideDp(30).toFloat()
+        val radius = context.tideDp(Tide.HERO_RADIUS).toFloat()
 
         val cutout = Path().apply {
             addRoundRect(hole, radius, radius, Path.Direction.CW)
@@ -208,16 +208,18 @@ private class ScanReticleView(context: Context) : View(context) {
         canvas.drawPath(shade, scrimPaint)
 
         // Four independent corner brackets keep the middle open and the shape soft.
-        val arm = context.tideDp(26).toFloat()
-        val l = hole.left
-        val r = hole.right
-        val b = hole.bottom
-        val t = hole.top
+        val arm = radius + context.tideDp(12)
         val corners = Path()
-        corners.moveTo(l, t + arm); corners.lineTo(l, t + radius * 0.35f); corners.quadTo(l, t, l + radius * 0.35f, t); corners.lineTo(l + arm, t)
-        corners.moveTo(r - arm, t); corners.lineTo(r - radius * 0.35f, t); corners.quadTo(r, t, r, t + radius * 0.35f); corners.lineTo(r, t + arm)
-        corners.moveTo(r, b - arm); corners.lineTo(r, b - radius * 0.35f); corners.quadTo(r, b, r - radius * 0.35f, b); corners.lineTo(r - arm, b)
-        corners.moveTo(l + arm, b); corners.lineTo(l + radius * 0.35f, b); corners.quadTo(l, b, l, b - radius * 0.35f); corners.lineTo(l, b - arm)
+        repeat(4) { index ->
+            val corner = Path().apply {
+                moveTo(hole.left, hole.top + arm)
+                lineTo(hole.left, hole.top + radius)
+                arcTo(hole.left, hole.top, hole.left + 2 * radius, hole.top + 2 * radius, 180f, 90f, false)
+                lineTo(hole.left + arm, hole.top)
+            }
+            val rotation = android.graphics.Matrix().apply { setRotate(index * 90f, hole.centerX(), hole.centerY()) }
+            corners.addPath(corner, rotation)
+        }
         canvas.drawPath(corners, bracketPaint)
 
         if (Tide.motionEnabled() || progress > 0f) {

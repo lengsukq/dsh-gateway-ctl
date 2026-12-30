@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.webkit.CookieManager
+import androidx.core.content.edit
 import okhttp3.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -36,6 +37,14 @@ internal fun fastestRoute(current: String, times: Map<String, Long>): String? {
     if (best.key == current) return current
     // Switch only on a meaningful improvement to avoid reloading WebView over minor jitter.
     return if (active - best.value >= 30 && best.value * 1.25 <= active) best.key else current
+}
+
+internal fun routeCredentials(
+    trusted: Boolean, activeId: String?, targetId: String?,
+    active: String?, shared: String?, direct: String?,
+): List<String> {
+    if (!trusted || activeId.isNullOrBlank() || activeId != targetId) return listOfNotNull(direct)
+    return listOfNotNull(active, shared, direct).filter { it.isNotBlank() }.distinct()
 }
 
 internal class GatewayAddresses(private val context: Context, private val panel: GatewayAddressPanel) {
@@ -98,11 +107,12 @@ internal class GatewayAddresses(private val context: Context, private val panel:
         current = base
         latency.clear()
         if (!silent) panel.showMessage("")
-        val saved = cache.getString(base, null) ?: cache.getString(KEY_LATEST_ROUTES, null)
+        val saved = cache.getString("verified:$base", null) ?: cache.getString(base, null)
+            ?: cache.getString(KEY_LATEST_ROUTES, null)
         display(saved?.let { runCatching { parseAddresses(it) }.getOrNull() }.orEmpty())
         val cookie = credentialFor(base)
         if (cookie.isBlank()) {
-            if (!silent) panel.showMessage("登录后可同步电脑端地址")
+            if (!silent) panel.showMessage("登录后可同步电脑端的备用地址")
             chooseRoute(silent)
             return
         }
@@ -111,7 +121,6 @@ internal class GatewayAddresses(private val context: Context, private val panel:
             fetchGatewayId(base) { gwId ->
                 if (!gwId.isNullOrBlank()) {
                     GatewayPrefs.setGatewayId(context, base, gwId)
-                    addresses.keys.forEach { url -> GatewayPrefs.setGatewayId(context, url, gwId) }
                 }
             }
         }
@@ -121,33 +130,30 @@ internal class GatewayAddresses(private val context: Context, private val panel:
                 if (selection != initialSelection) return@request
                 if (!silent) {
                     panel.showMessage(when {
-                        code == 401 || code == 403 -> "请重新登录以同步地址"
-                        code == 404 || code == 200 -> "请更新电脑端网关以同步地址"
-                        else -> "地址未同步，请检查连接后刷新"
+                        code == 401 || code == 403 -> "登录已过期，请重新登录后刷新地址"
+                        code == 404 || code == 200 -> "电脑端网关版本较旧，更新网关后可同步备用地址"
+                        else -> "地址未同步，请检查网络后重试"
                     })
                 }
             } else {
-                saveRoutesFor(base, body, list)
+                saveRoutesFor(base, body)
                 display(list)
             }
             if (selection == initialSelection) chooseRoute(silent)
         }
     }
 
-    private fun saveRoutesFor(base: String, rawJson: String, list: Map<String, String>) {
-        val gwId = GatewayPrefs.gatewayId(context, base)
-        val editor = cache.edit().putString(base, rawJson).putString(KEY_LATEST_ROUTES, rawJson)
-        list.keys.forEach { url ->
-            editor.putString(url, rawJson)
-            if (gwId != null) GatewayPrefs.setGatewayId(context, url, gwId)
+    private fun saveRoutesFor(base: String, rawJson: String) {
+        cache.edit {
+            putString("verified:$base", rawJson)
+            putString(KEY_LATEST_ROUTES, rawJson)
         }
-        editor.apply()
     }
 
     private fun fetchGatewayId(base: String, done: (String?) -> Unit) {
         request(probeHttp, Request.Builder().url("$base/__gw/status").build()) { code, body, _ ->
             val id = if (code == 200) runCatching { JSONObject(body).optString("gatewayId") }.getOrNull() else null
-            done(id?.takeIf { it.isNotBlank() })
+            done(id?.takeIf { it.matches(Regex("[0-9a-f]{32}")) })
         }
     }
 
@@ -177,19 +183,60 @@ internal class GatewayAddresses(private val context: Context, private val panel:
         }
     }
 
-    private fun chooseRoute(silent: Boolean) {
-        if (!automatic) return
-        val activeGwId = GatewayPrefs.gatewayId(context, current)
-        val sharedCred = GatewayPrefs.credentialForGateway(context, activeGwId)
-        val candidates = addresses.keys.filterNot { GatewayUrl.isInsecurePublicHttp(it) }
-            .mapNotNull { url ->
-                val direct = GatewayPrefs.savedLogin(context, url)
+    // Only a list returned to this authenticated origin can authorize sharing.
+    fun knownRoute(origin: String, base: String): Boolean {
+        val raw = cache.getString("verified:$origin", null) ?: return false
+        return runCatching { base in parseAddresses(raw) }.getOrDefault(false)
+    }
+
+    private fun verifyRoute(url: String, attempt: Int, done: (Long?, Boolean) -> Unit) {
+        val activeId = GatewayPrefs.gatewayId(context, current)
+        val direct = GatewayPrefs.savedLogin(context, url)
+        val trusted = url != current && knownRoute(current, url) && !GatewayUrl.isInsecurePublicHttp(url)
+        fun check(credentials: List<String>, targetId: String?) {
+            val credential = credentials.firstOrNull() ?: return done(null, true)
+            val validation = Request.Builder().url("$url/__gw/remotes").header("Cookie", credential).build()
+            request(probeHttp, validation) { code, body, ms ->
+                if (selection != attempt) return@request
                 when {
-                    direct != null -> Triple(url, direct, false)
-                    activeGwId != null && sharedCred != null -> Triple(url, sharedCred, true)
-                    else -> null
+                    code == 401 || code == 403 -> check(credentials.drop(1), targetId)
+                    code != 200 || runCatching { parseAddresses(body) }.isFailure -> done(null, false)
+                    else -> {
+                        saveRoutesFor(url, body)
+                        if (targetId != null) GatewayPrefs.setGatewayId(context, url, targetId)
+                        if (credential != direct && !GatewayPrefs.promoteLogin(context, url, credential)) {
+                            done(null, false)
+                        } else done(ms, false)
+                    }
                 }
             }
+        }
+        if (!trusted) return check(listOfNotNull(direct), null)
+        if (activeId == null) {
+            fetchGatewayId(current) { id ->
+                if (attempt != selection) return@fetchGatewayId
+                if (id == null) {
+                    if (direct != null) check(listOf(direct), null) else done(null, false)
+                    return@fetchGatewayId
+                }
+                GatewayPrefs.setGatewayId(context, current, id)
+                verifyRoute(url, attempt, done)
+            }
+            return
+        }
+        fetchGatewayId(url) { id ->
+            if (selection != attempt) return@fetchGatewayId
+            if (id == null || id != activeId) return@fetchGatewayId done(null, false)
+            check(routeCredentials(trusted, activeId, id, GatewayPrefs.cookieHeader(context),
+                GatewayPrefs.credentialForGateway(context, activeId), direct), id)
+        }
+    }
+
+    private fun chooseRoute(silent: Boolean) {
+        if (!automatic) return
+        val canShare = GatewayPrefs.gatewayId(context, current) != null
+        val candidates = addresses.keys.filterNot { GatewayUrl.isInsecurePublicHttp(it) }
+            .filter { canShare || GatewayPrefs.savedLogin(context, it) != null }
         if (candidates.isEmpty()) {
             if (!silent) panel.showMessage("请先登录可用地址，再自动选址")
             return
@@ -204,78 +251,37 @@ internal class GatewayAddresses(private val context: Context, private val panel:
             if (best == null) {
                 if (!silent) panel.showMessage("没有可用的已登录地址，已保留当前连接")
             } else if (best != current) {
-                rememberRoutes(best)
                 onBestRoute(best)
             }
         }
 
-        candidates.forEach { (url, credential, needsIdentityCheck) ->
-            fun verifyCredentialAndMeasure(cred: String) {
-                val check = Request.Builder().url("$url/__gw/remotes").header("Cookie", cred).build()
-                request(probeHttp, check) { code, body, ms ->
-                    if (attempt != selection || !automatic) return@request
-                    if (code == 200 && runCatching { parseAddresses(body) }.isSuccess) {
-                        times[url] = ms
-                        latency[url] = "$ms ms"
-                        if (needsIdentityCheck) GatewayPrefs.promoteLogin(context, url, cred)
-                    }
-                    finishOne()
+        candidates.forEach { url ->
+            verifyRoute(url, attempt) { ms, _ ->
+                if (!automatic) return@verifyRoute
+                if (ms != null) {
+                    times[url] = ms
+                    latency[url] = "$ms ms"
                 }
-            }
-
-            if (!needsIdentityCheck) {
-                verifyCredentialAndMeasure(credential)
-            } else {
-                // Verify the target hosts the exact same gateway before sending any cookie.
-                fetchGatewayId(url) { targetGwId ->
-                    if (attempt != selection || !automatic) return@fetchGatewayId
-                    if (targetGwId != null && targetGwId == activeGwId) {
-                        GatewayPrefs.setGatewayId(context, url, targetGwId)
-                        verifyCredentialAndMeasure(credential)
-                    } else {
-                        finishOne()
-                    }
-                }
+                finishOne()
             }
         }
     }
 
-    private fun rememberRoutes(base: String) {
-        val fallback = JSONObject().put("remotes", JSONArray(addresses.map { (url, label) ->
-            JSONObject().put("baseUrl", url).put("label", label)
-        }))
-        val raw = fallback.toString()
-        cache.edit().putString(base, raw).putString(KEY_LATEST_ROUTES, raw).apply()
-    }
-
-    fun pick(base: String, connect: () -> Unit) {
-        if (base !in addresses || base == current) return
+    fun pick(base: String, onError: (String) -> Unit = panel::showMessage, connect: () -> Unit) {
+        current = GatewayPrefs.serverBaseUrl(context) ?: return
+        if (base == current) return
         val attempt = ++selection
-        panel.showMessage("正在连接 ${addresses[base]}…")
+        panel.showMessage("正在连接 ${addresses[base] ?: base}…")
         probe(base) { ok, text ->
             if (attempt != selection) return@probe
-            if (!ok) {
-                panel.showMessage("连接$text，已保留原地址，请刷新重试")
-                return@probe
-            }
-            val currentGwId = GatewayPrefs.gatewayId(context, current)
-            val sharedCred = GatewayPrefs.credentialForGateway(context, currentGwId)
-                ?: GatewayPrefs.cookieHeader(context)
-            if (GatewayPrefs.savedLogin(context, base) == null && currentGwId != null && !sharedCred.isNullOrBlank()) {
-                fetchGatewayId(base) { targetGwId ->
-                    if (attempt != selection) return@fetchGatewayId
-                    if (targetGwId == currentGwId) {
-                        GatewayPrefs.setGatewayId(context, base, targetGwId)
-                        GatewayPrefs.promoteLogin(context, base, sharedCred)
-                    }
-                    rememberRoutes(base)
+            if (!ok) return@probe onError("连接$text，已保留原地址，请刷新重试")
+            verifyRoute(base, attempt) { ms, needsLogin ->
+                if (ms == null && !needsLogin) {
+                    onError("无法确认备用地址的网关身份或登录状态，已保留原地址，请刷新重试")
+                } else {
                     panel.showMessage("")
                     connect()
                 }
-            } else {
-                rememberRoutes(base)
-                panel.showMessage("")
-                connect()
             }
         }
     }

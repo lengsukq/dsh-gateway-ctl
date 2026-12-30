@@ -130,10 +130,9 @@ object GatewayPrefs {
         if (id.isNullOrBlank()) return
         val store = prefs(context)
         val editor = store.edit().putString("$PREFIX_GATEWAY_ID$base", id)
-        val existingLogin = store.getString("$PREFIX_LOGIN$base", null)
-            ?: if (base == serverBaseUrl(context)) store.getString(KEY_COOKIE_SEALED, null) else null
-        if (!existingLogin.isNullOrBlank()) {
-            editor.putString("$PREFIX_GATEWAY_CRED$id", existingLogin)
+        // A cached alias may still have a revoked credential from a previous login.
+        if (base == serverBaseUrl(context)) {
+            store.getString(KEY_COOKIE_SEALED, null)?.let { editor.putString("$PREFIX_GATEWAY_CRED$id", it) }
         }
         editor.apply()
     }

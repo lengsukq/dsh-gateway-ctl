@@ -139,7 +139,6 @@ internal class DownloadCenter(private val host: MainActivity, private val pick: 
             textColor = R.color.on_brand,
             icon = R.drawable.ic_download,
             ripple = R.color.primary_ripple,
-            heightDp = 48,
         ) {
             dialog.closeAnimated()
             enqueue(url, name, true)
@@ -149,7 +148,6 @@ internal class DownloadCenter(private val host: MainActivity, private val pick: 
             fill = R.color.surface,
             textColor = R.color.text_primary,
             stroke = R.color.border,
-            heightDp = 46,
         ) {
             dialog.closeAnimated()
             enqueue(url, name, false)
@@ -332,6 +330,7 @@ internal class DownloadCenter(private val host: MainActivity, private val pick: 
             val clearBtn = host.tideText("清空记录", 12.5f, R.color.status_error, 600).apply {
                 gravity = Gravity.CENTER
                 background = host.tideRipple(R.color.danger_soft, 999, ripple = R.color.outline_ripple)
+                minimumHeight = dp(48)
                 setPadding(dp(12), dp(7), dp(12), dp(7))
                 isClickable = true
                 isFocusable = true
@@ -391,17 +390,17 @@ internal class DownloadCenter(private val host: MainActivity, private val pick: 
     private fun directoryCard(currentFolder: String): View {
         val hasCustom = prefs.contains("tree")
         val card = glassCard().apply {
-            setPadding(dp(16), dp(16), dp(16), dp(14))
+            setPadding(dp(18), dp(18), dp(18), dp(16))
         }
         val top = LinearLayout(host).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         val iconTile = FrameLayout(host).apply {
-            background = host.tideRounded(R.color.accent_soft, 14)
-            addView(host.tideIcon(R.drawable.ic_folder, 20, R.color.brand), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+            background = host.tideRounded(R.color.accent_soft, 20)
+            addView(host.tideIcon(R.drawable.ic_folder, 21, R.color.brand), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
         }
-        top.addView(iconTile, LinearLayout.LayoutParams(dp(42), dp(42)))
+        top.addView(iconTile, LinearLayout.LayoutParams(dp(44), dp(44)))
 
         val info = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
         info.addView(host.tideText("保存目录", 15f, R.color.text_primary, 600))
@@ -422,7 +421,6 @@ internal class DownloadCenter(private val host: MainActivity, private val pick: 
                 fill = R.color.accent_soft,
                 textColor = R.color.brand,
                 icon = R.drawable.ic_folder,
-                heightDp = 40,
                 action = pick,
             ),
             LinearLayout.LayoutParams(0, -2, 1f),
@@ -433,11 +431,11 @@ internal class DownloadCenter(private val host: MainActivity, private val pick: 
                     label = "恢复默认",
                     fill = R.color.surface_muted,
                     textColor = R.color.text_secondary,
-                    heightDp = 40,
                 ) { directory(null) },
                 LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) },
             )
         }
+        arrangeActions(actions)
         card.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
         return card
     }
@@ -493,7 +491,6 @@ internal class DownloadCenter(private val host: MainActivity, private val pick: 
                 label = "取消",
                 fill = R.color.surface_muted,
                 textColor = R.color.text_secondary,
-                heightDp = 34,
                 horizontalPadDp = 12,
                 textSizeSp = 12.5f,
             ) { Transfers.active[key]?.cancel() },
@@ -611,7 +608,6 @@ internal class DownloadCenter(private val host: MainActivity, private val pick: 
                     textColor = R.color.on_brand,
                     icon = R.drawable.ic_open_external,
                     ripple = R.color.primary_ripple,
-                    heightDp = 38,
                     horizontalPadDp = 14,
                 ) { open(record) },
                 LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) },
@@ -622,7 +618,6 @@ internal class DownloadCenter(private val host: MainActivity, private val pick: 
                 label = "移除记录",
                 fill = R.color.surface_muted,
                 textColor = R.color.text_secondary,
-                heightDp = 38,
                 horizontalPadDp = 12,
                 textSizeSp = 12.5f,
             ) {
@@ -646,7 +641,6 @@ internal class DownloadCenter(private val host: MainActivity, private val pick: 
                     fill = R.color.danger_soft,
                     textColor = R.color.status_error,
                     icon = R.drawable.ic_trash,
-                    heightDp = 38,
                     horizontalPadDp = 12,
                     textSizeSp = 12.5f,
                 ) {
@@ -668,8 +662,20 @@ internal class DownloadCenter(private val host: MainActivity, private val pick: 
                 },
             )
         }
+        arrangeActions(actions)
         card.addView(actions)
         return card
+    }
+
+    private fun arrangeActions(actions: LinearLayout) {
+        val config = host.resources.configuration
+        if (config.fontScale <= 1.15f && config.screenWidthDp >= 360) return
+        actions.orientation = LinearLayout.VERTICAL
+        repeat(actions.childCount) { index ->
+            actions.getChildAt(index).layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                if (index > 0) topMargin = dp(8)
+            }
+        }
     }
 
     private fun emptyCard(): View = glassCard().apply {
@@ -684,7 +690,7 @@ internal class DownloadCenter(private val host: MainActivity, private val pick: 
             gravity = Gravity.CENTER
             setPadding(0, dp(14), 0, 0)
         })
-        addView(host.tideText("在对话交付卡片、预览页或文件树点击「下载」，文件会自动汇总在这里。", 13f, R.color.text_secondary, 400, lineSpacing = 1.4f).apply {
+        addView(host.tideText("从会话、预览页或文件树下载的文件会显示在这里。", 13f, R.color.text_secondary, 400, lineSpacing = 1.4f).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(6), 0, 0)
         })
@@ -692,8 +698,7 @@ internal class DownloadCenter(private val host: MainActivity, private val pick: 
 
     private fun glassCard(): LinearLayout = LinearLayout(host).apply {
         orientation = LinearLayout.VERTICAL
-        background = host.tideRounded(R.color.surface, 24, R.color.divider, strokeDp = 1)
-        elevation = dp(2).toFloat()
+        background = host.tidePanel(Tide.TASK_RADIUS)
         clipToOutline = true
     }
 
@@ -719,7 +724,7 @@ internal class DownloadCenter(private val host: MainActivity, private val pick: 
             if (label == "FILE") {
                 addView(host.tideIcon(R.drawable.ic_download, sizeDp / 2, fg), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
             } else {
-                addView(host.tideText(label, 11f, fg, 700).apply {
+                addView(host.tideText(label, 12f, fg, 700).apply {
                     letterSpacing = 0.03f
                     gravity = Gravity.CENTER
                 }, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
@@ -728,7 +733,7 @@ internal class DownloadCenter(private val host: MainActivity, private val pick: 
     }
 
     private fun statusPill(label: String, @ColorRes bg: Int, @ColorRes fg: Int): View =
-        host.tideText(label, 11.5f, fg, 600).apply {
+        host.tideText(label, 12f, fg, 600).apply {
             background = host.tideRounded(bg, 999)
             setPadding(dp(8), dp(2), dp(8), dp(2))
         }
@@ -740,14 +745,13 @@ internal class DownloadCenter(private val host: MainActivity, private val pick: 
         @DrawableRes icon: Int? = null,
         @ColorRes stroke: Int? = null,
         @ColorRes ripple: Int = R.color.outline_ripple,
-        heightDp: Int = 38,
         horizontalPadDp: Int = 14,
         textSizeSp: Float = 13f,
         action: () -> Unit,
     ): View = LinearLayout(host).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER
-        minimumHeight = dp(heightDp)
+        minimumHeight = dp(48)
         setPadding(dp(horizontalPadDp), 0, dp(horizontalPadDp), 0)
         background = host.tideRipple(fill, 999, stroke = stroke, ripple = ripple)
         isClickable = true
@@ -767,8 +771,8 @@ internal class DownloadCenter(private val host: MainActivity, private val pick: 
 
     private data class StatusMeta(
         val label: String,
-        @ColorRes val bg: Int,
-        @ColorRes val fg: Int,
+        @param:ColorRes val bg: Int,
+        @param:ColorRes val fg: Int,
         val done: Boolean,
         val detail: String? = null,
     )

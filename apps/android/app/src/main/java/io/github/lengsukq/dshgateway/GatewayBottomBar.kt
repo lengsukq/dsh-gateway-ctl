@@ -39,12 +39,15 @@ internal class GatewayBottomBar(context: Context) : FrameLayout(context) {
     private var unread = 0
     private var indicatorPlaced = false
     fun setVertical(vertical: Boolean) {
+        // The bottom dock fills its parent, which cuts off the shadow at the corners.
+        dock.elevation = if (vertical) tideDp(6).toFloat() else 0f
         row.orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
         items.values.forEach { item ->
             item.layoutParams = if (vertical) LinearLayout.LayoutParams(-1, 0, 1f)
                 else LinearLayout.LayoutParams(0, -1, 1f)
         }
         indicatorPlaced = false
+        updateDockBackground(if (vertical) 32 else Tide.DOCK_HEIGHT / 2)
     }
 
     init {
@@ -54,16 +57,15 @@ internal class GatewayBottomBar(context: Context) : FrameLayout(context) {
         dock.clipChildren = true
         dock.clipToOutline = true
         dock.clipToPadding = false
-        dock.elevation = tideDp(10).toFloat()
         addView(dock, LayoutParams(-1, -1))
         dock.addView(glass, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
         ))
-        indicator.background = context.tideRounded(R.color.accent_soft, 23)
-        indicator.alpha = 0.92f
-        dock.addView(indicator, FrameLayout.LayoutParams(0, 46))
-        row.setPadding(tideDp(3), tideDp(3), tideDp(3), tideDp(3))
+        indicator.background = context.tideRounded(R.color.accent_soft, 999, R.color.glass_stroke)
+        indicator.alpha = 0.86f
+        dock.addView(indicator, FrameLayout.LayoutParams(0, 0))
+        row.setPadding(tideDp(5), tideDp(5), tideDp(5), tideDp(5))
         dock.addView(row, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -73,8 +75,8 @@ internal class GatewayBottomBar(context: Context) : FrameLayout(context) {
             items[tab] = item
             row.addView(item, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         }
-        updateDockBackground(radiusDp = 27)
-        updateColors(animate = false)
+        updateDockBackground(radiusDp = Tide.DOCK_HEIGHT / 2)
+        updateColors()
         row.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeIndicator(false) }
     }
 
@@ -112,12 +114,13 @@ internal class GatewayBottomBar(context: Context) : FrameLayout(context) {
         }
         iconHolder.addView(icon, FrameLayout.LayoutParams(tideDp(22), tideDp(22), Gravity.CENTER))
         val badge = TextView(context).apply {
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 11f)
+            setAutoSizeTextTypeUniformWithConfiguration(9, 11, 1, android.util.TypedValue.COMPLEX_UNIT_DIP)
             setTextColor(context.tideColor(R.color.on_brand))
             gravity = Gravity.CENTER
             includeFontPadding = false
-            minWidth = tideDp(15)
-            minimumWidth = tideDp(15)
+            minWidth = tideDp(17)
+            minimumWidth = tideDp(17)
             setPadding(tideDp(4), 0, tideDp(4), tideDp(1))
             background = context.tideRounded(R.color.brand, 9)
             maxLines = 1
@@ -126,16 +129,16 @@ internal class GatewayBottomBar(context: Context) : FrameLayout(context) {
         }
         iconHolder.addView(badge, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
-            tideDp(15),
+            tideDp(17),
             Gravity.TOP or Gravity.START,
         ).apply {
             topMargin = tideDp(1)
-            marginStart = tideDp(46)
+            marginStart = tideDp(49)
         })
-        column.addView(iconHolder, LinearLayout.LayoutParams(tideDp(80), tideDp(26)))
+        column.addView(iconHolder, LinearLayout.LayoutParams(tideDp(78), tideDp(26)))
         val label = TextView(context).apply {
             text = tab.label
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
             includeFontPadding = false
             gravity = Gravity.CENTER
             maxLines = 1
@@ -155,7 +158,7 @@ internal class GatewayBottomBar(context: Context) : FrameLayout(context) {
             return
         }
         selected = tab
-        updateColors(animate = true)
+        updateColors()
         placeIndicator(animate = true)
     }
 
@@ -169,22 +172,21 @@ internal class GatewayBottomBar(context: Context) : FrameLayout(context) {
     }
 
     private fun updateDockBackground(radiusDp: Int) {
-        dock.background = context.tideOutlineBackground(radiusDp)
+        dock.background = context.tideRounded(R.color.surface, radiusDp)
         glass.cornerRadiusDp = radiusDp
-        glass.showBorder = true
-        glass.scheduleRefresh(24)
+        glass.scheduleRefresh()
     }
 
     fun setBackdropSource(view: View?) {
         glass.source = view
-        glass.scheduleRefresh(24)
+        glass.scheduleRefresh()
     }
 
     fun requestBackdropRefresh() {
-        if (glass.source != null) glass.scheduleRefresh(56)
+        if (glass.source != null) glass.scheduleRefresh()
     }
 
-    private fun updateColors(animate: Boolean) {
+    private fun updateColors() {
         GatewayTab.entries.forEach { tab ->
             val active = tab == selected
             val color = context.tideColor(if (active) R.color.brand else R.color.text_secondary)
@@ -202,13 +204,16 @@ internal class GatewayBottomBar(context: Context) : FrameLayout(context) {
         if (indicator.visibility != View.VISIBLE) return
         val item = items.getValue(selected)
         if (item.width == 0 || item.height == 0) return
-        val targetWidth = (item.width - tideDp(6)).coerceAtLeast(tideDp(24))
+        val insetX = tideDp(12)
+        val insetY = tideDp(7)
+        val targetWidth = (item.width - insetX * 2).coerceAtLeast(tideDp(24))
+        val targetHeight = (item.height - insetY * 2).coerceAtLeast(tideDp(24))
         val targetX = row.left + item.left + (item.width - targetWidth) / 2f
-        val targetY = (row.top + item.top).toFloat()
+        val targetY = row.top + item.top + (item.height - targetHeight) / 2f
         val params = indicator.layoutParams as FrameLayout.LayoutParams
-        if (params.width != targetWidth || params.height != item.height) {
+        if (params.width != targetWidth || params.height != targetHeight) {
             params.width = targetWidth
-            params.height = item.height
+            params.height = targetHeight
             params.gravity = Gravity.TOP or Gravity.LEFT
             indicator.layoutParams = params
         }

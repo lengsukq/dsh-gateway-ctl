@@ -23,8 +23,8 @@ android {
         applicationId = "io.github.lengsukq.dshgateway"
         minSdk = 26
         targetSdk = 36
-        versionCode = 13
-        versionName = "0.3.6"
+        versionCode = 16
+        versionName = "0.3.81"
     }
 
     signingConfigs {

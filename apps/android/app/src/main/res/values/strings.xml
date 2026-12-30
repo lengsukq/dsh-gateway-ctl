@@ -1,20 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">DSH 远程</string>
-    <string name="setup_brand_subtitle">远程网关 · 手机端</string>
-    <string name="setup_hero_title">在手机上，接着电脑端的会话</string>
+    <string name="setup_hero_title">与电脑配对</string>
     <string name="notification_channel_service">后台通知服务</string>
     <string name="notification_channel_needs_action">需要你处理</string>
     <string name="notification_channel_session_done">会话结束</string>
     <string name="setup_title">连接 DSH 网关</string>
-    <string name="setup_hint">在手机上继续电脑端的会话，随时查看需要处理的任务。</string>
-    <string name="setup_scan_hint">在电脑端打开网关的配对二维码，再用这台手机扫描。</string>
+    <string name="setup_hint">继续电脑端的会话，随时跟进任务。</string>
+    <string name="setup_scan_hint">打开电脑端的网关面板，扫描配对二维码。</string>
     <string name="gateway_address_label">网关地址</string>
     <string name="server_url_hint">例如 http://192.168.1.5:3081</string>
     <string name="url_support_hint">支持 HTTP 和 HTTPS。公网地址建议使用 HTTPS。</string>
     <string name="menu">更多选项</string>
     <string name="open_gateway_login">打开网关登录页</string>
-    <string name="scan_pair_qr">扫描配对二维码</string>
+    <string name="scan_pair_qr">扫码配对</string>
     <string name="cancel">取消</string>
     <string name="manual_address_show">手动输入网关地址</string>
     <string name="manual_address_hide">收起手动输入</string>

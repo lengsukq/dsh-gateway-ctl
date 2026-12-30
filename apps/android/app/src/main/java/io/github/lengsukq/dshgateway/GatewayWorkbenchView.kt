@@ -11,7 +11,6 @@ import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -47,16 +46,23 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
     private val hero = LinearLayout(context)
     private val heroHeading = context.tideText("", 22f, R.color.hero_text, 700, lineSpacing = 1.14f)
     private val heroDetail = context.tideText("", 13.5f, R.color.hero_text_secondary, 400)
-    private val heroHalo = View(context)
     private val heroFreshness = LinearLayout(context)
     private val heroFreshDot = View(context)
     private val heroFreshText = context.tideText("", 12f, R.color.hero_text_secondary, 500)
     private val heroPrimary = heroButton("去处理", filled = true)
     private val heroNotices = heroButton("通知", filled = false)
-    private val heroConnect = heroButton("连接详情", filled = false, quiet = true)
+    private val heroConnect = context.tideIconButton(R.drawable.ic_tab_connection, "连接详情", R.color.hero_text).apply {
+        background = context.tideRipple(R.color.hero_chip, 24, ripple = R.color.primary_ripple)
+    }
     private val preferences = context.getSharedPreferences("workbench_layout", Context.MODE_PRIVATE)
     private var compact = preferences.getBoolean("compact", false)
     private var newestFirst = preferences.getBoolean("newest", false)
+    private val controlDeck = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        background = context.tidePanel(Tide.TASK_RADIUS)
+        clipToOutline = true
+        setPadding(tideDp(8), tideDp(8), tideDp(8), tideDp(4))
+    }
     private val tools = LinearLayout(context)
     private val search = EditText(context)
     private val countLabel = context.tideText("", 13f, R.color.text_secondary, 500)
@@ -64,7 +70,6 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
     private val refreshButton = AppCompatButton(context)
     private val contentList = LinearLayout(context)
     private val errorBanner = context.tideText("", 13f, R.color.status_warning, 500, lineSpacing = 1.3f)
-    private var haloAnimator: ObjectAnimator? = null
     private var skeletonAnimator: ObjectAnimator? = null
     private var openSheet: TideSheet? = null
     private var renderedTaskSignature = ""
@@ -80,14 +85,13 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
     private var markingRead = false
 
     init {
-        background = ContextCompat.getDrawable(context, R.drawable.bg_page)
         addView(page, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         page.onScrollChanged = { scrollY, deltaY -> onScrollChanged(scrollY, deltaY) }
         page.attachCollapsedHeader("工作台")
         buildHeader()
         buildHero()
         errorBanner.apply {
-            background = context.tideRounded(R.color.warning_soft, 16)
+            background = context.tideRounded(R.color.warning_soft, 24)
             setPadding(tideDp(14), tideDp(10), tideDp(14), tideDp(10))
             visibility = View.GONE
             isClickable = true
@@ -101,15 +105,19 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
         ).apply { topMargin = tideDp(12) })
         buildFilters()
         buildTools()
+        page.column.addView(controlDeck, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = tideDp(14) })
         contentList.orientation = LinearLayout.VERTICAL
         page.column.addView(contentList, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-        ))
+        ).apply { topMargin = tideDp(12) })
     }
 
     private fun buildHeader() {
-        val heading = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.TOP }
+        val heading = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         column.addView(context.tideDisplay("工作台"))
         heading.addView(column, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -117,12 +125,12 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
             text = "刷新"
             isAllCaps = false
             stateListAnimator = null
-            textSize = 13.5f
+            textSize = 14f
             typeface = context.tideTypeface(600)
             setTextColor(context.tideColor(R.color.brand))
-            background = context.tideRipple(R.color.surface, 22, R.color.border)
-            minimumHeight = tideDp(44)
-            minHeight = tideDp(44)
+            background = context.tidePanel(Tide.TASK_RADIUS, interactive = true)
+            minimumHeight = tideDp(48)
+            minHeight = tideDp(48)
             minimumWidth = tideDp(48)
             setPadding(tideDp(14), 0, tideDp(14), 0)
             includeFontPadding = false
@@ -135,7 +143,7 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
         heading.addView(refreshButton, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = tideDp(4) })
+        ))
         page.column.addView(heading, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -144,74 +152,32 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
 
     private fun buildHero() {
         hero.orientation = LinearLayout.VERTICAL
-        hero.background = context.tideHeroBackground().apply {
-            setStroke(tideDp(1), 0x29FFFFFF)
-        }
+        hero.background = context.tideHeroBackground()
         hero.clipToOutline = true
-        hero.setPadding(tideDp(18), tideDp(18), tideDp(18), tideDp(16))
-        val top = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val orb = FrameLayout(context)
-        heroHalo.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(context.tideColor(R.color.hero_chip))
-        }
-        orb.addView(heroHalo, FrameLayout.LayoutParams(tideDp(58), tideDp(58), Gravity.CENTER))
-        val orbRim = View(context).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(0x18FFFFFF)
-                setStroke(tideDp(1), 0x38FFFFFF)
-            }
-        }
-        orb.addView(orbRim, FrameLayout.LayoutParams(tideDp(54), tideDp(54), Gravity.CENTER))
-        val whale = ImageView(context).apply {
-            setImageResource(R.drawable.whale_avatar)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        orb.addView(whale, FrameLayout.LayoutParams(tideDp(44), tideDp(44), Gravity.CENTER))
-        top.addView(orb, LinearLayout.LayoutParams(tideDp(58), tideDp(58)))
+        hero.setPadding(tideDp(22), tideDp(18), tideDp(20), tideDp(18))
+        val largeType = resources.configuration.fontScale > 1.3f
+        val top = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
         val copy = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         copy.addView(heroHeading)
-        heroDetail.setPadding(0, tideDp(5), 0, 0)
+        heroDetail.setPadding(0, tideDp(6), 0, 0)
         copy.addView(heroDetail)
-        top.addView(copy, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginStart = tideDp(14)
-        })
-        hero.addView(top)
-
-        heroFreshness.minimumHeight = tideDp(40)
-        heroFreshness.setOnClickListener { showNotifications() }
-        heroFreshness.tidePressScale(0.97f)
-        heroFreshness.orientation = LinearLayout.HORIZONTAL
         heroFreshness.gravity = Gravity.CENTER_VERTICAL
-        heroFreshDot.layoutParams = LinearLayout.LayoutParams(tideDp(7), tideDp(7))
-        heroFreshness.addView(heroFreshDot)
+        heroFreshness.setPadding(0, tideDp(10), 0, 0)
+        heroFreshness.addView(heroFreshDot, LinearLayout.LayoutParams(tideDp(7), tideDp(7)))
         heroFreshText.setPadding(tideDp(7), 0, 0, 0)
         heroFreshness.addView(heroFreshText)
-        heroConnect.apply {
-            textSize = 12.5f
-            minHeight = tideDp(36)
-            minimumHeight = tideDp(36)
-            setPadding(tideDp(12), tideDp(6), tideDp(12), tideDp(6))
-            background = context.tideRipple(R.color.hero_chip, 18, ripple = R.color.primary_ripple)
+        copy.addView(heroFreshness)
+        top.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+        val portrait = ImageView(context).apply {
+            setImageResource(R.drawable.whale_avatar)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        val connectionRow = LinearLayout(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(heroFreshness, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(heroConnect, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        if (!largeType) {
+            top.addView(portrait, LinearLayout.LayoutParams(tideDp(72), tideDp(72)))
         }
-        hero.addView(connectionRow, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = tideDp(12) })
-
+        hero.addView(top)
         val actions = LinearLayout(context).apply {
             isBaselineAligned = false
-            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         heroPrimary.setOnClickListener {
@@ -224,10 +190,35 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
         }
         heroNotices.setOnClickListener { showNotifications() }
         heroConnect.setOnClickListener { onOpenConnection() }
-        actions.addView(heroPrimary, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = tideDp(10)
-        })
-        actions.addView(heroNotices, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (largeType) {
+            // Big text needs the full width: one primary action, then a quiet
+            // row for notifications and the connection shortcut.
+            actions.orientation = LinearLayout.VERTICAL
+            actions.addView(heroPrimary, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ))
+            val secondary = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            secondary.addView(heroNotices, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            secondary.addView(heroConnect, LinearLayout.LayoutParams(tideDp(48), tideDp(48)).apply {
+                marginStart = tideDp(8)
+            })
+            actions.addView(secondary, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = tideDp(8) })
+        } else {
+            actions.addView(heroPrimary, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = tideDp(10)
+            })
+            actions.addView(heroNotices, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            actions.addView(heroConnect, LinearLayout.LayoutParams(tideDp(48), tideDp(48)).apply {
+                marginStart = tideDp(8)
+            })
+        }
         hero.addView(actions, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -235,13 +226,13 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
         page.column.addView(hero, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = tideDp(20) })
+        ).apply { topMargin = tideDp(14) })
     }
 
-    private fun heroButton(label: String, filled: Boolean, quiet: Boolean = false): AppCompatButton =
+    private fun heroButton(label: String, filled: Boolean): AppCompatButton =
         AppCompatButton(context).apply {
             text = label
-            textSize = 13f
+            textSize = 14f
             isAllCaps = false
             stateListAnimator = null
             includeFontPadding = false
@@ -254,13 +245,10 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
             setPadding(tideDp(10), tideDp(8), tideDp(10), tideDp(8))
             if (filled) {
                 setTextColor(context.tideColor(R.color.hero_button_text))
-                background = context.tideRipple(R.color.hero_button_fill, 14)
-            } else if (quiet) {
-                setTextColor(context.tideColor(R.color.hero_text))
-                background = context.tideRippleOnly(14)
+                background = context.tideRipple(R.color.hero_button_fill, 24)
             } else {
                 setTextColor(context.tideColor(R.color.hero_text))
-                background = context.tideRipple(R.color.hero_chip, 14, ripple = R.color.primary_ripple)
+                background = context.tideRipple(R.color.hero_chip, 24, ripple = R.color.primary_ripple)
             }
             tidePressScale(0.96f)
         }
@@ -269,17 +257,19 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
         tools.orientation = LinearLayout.VERTICAL
         val inputRow = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundResource(R.drawable.bg_input)
+            background = context.tidePanel(24)
+            addView(context.tideIcon(R.drawable.ic_search, 20),
+                LinearLayout.LayoutParams(tideDp(20), tideDp(20)).apply { marginStart = tideDp(16) })
         }
         val clear = actionLabel("清空") { search.text.clear() }.apply { visibility = GONE }
         search.apply {
-            hint = "搜索任务、工作区、工具或回复"
-            textSize = 14f
+            hint = "搜索任务、工作区或回复"
+            textSize = 15f
             setTextColor(context.tideColor(R.color.text_primary))
             setHintTextColor(context.tideColor(R.color.text_secondary))
             setSingleLine()
             background = null
-            setPadding(tideDp(12), 0, 0, 0)
+            setPadding(tideDp(10), 0, tideDp(10), 0)
             doAfterTextChanged {
                 clear.visibility = if (it.isNullOrEmpty()) GONE else VISIBLE
                 snapshot?.let(::renderTaskList)
@@ -288,7 +278,10 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
         inputRow.addView(search, LinearLayout.LayoutParams(0, tideDp(48), 1f))
         inputRow.addView(clear)
         tools.addView(inputRow)
-        val options = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+        val options = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(tideDp(6), 0, 0, 0)
+        }
         options.addView(countLabel, LinearLayout.LayoutParams(0, -2, 1f))
         fun orderLabel() = if (newestFirst) "最新优先" else "状态优先"
         options.addView(actionLabel(orderLabel()) {
@@ -297,7 +290,7 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
             it.text = orderLabel()
             snapshot?.let(::renderTaskList)
         })
-        fun densityLabel() = if (compact) "展开详情" else "紧凑显示"
+        fun densityLabel() = if (compact) "展开" else "紧凑"
         options.addView(actionLabel(densityLabel()) {
             compact = !compact
             preferences.edit().putBoolean("compact", compact).apply()
@@ -305,7 +298,11 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
             snapshot?.let(::renderTaskList)
         })
         tools.addView(options)
-        page.column.addView(tools, LinearLayout.LayoutParams(-1, -2).apply { topMargin = tideDp(12) })
+        tools.setPadding(tideDp(6), tideDp(4), tideDp(6), 0)
+        controlDeck.addView(tools, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = tideDp(2) })
     }
 
     private fun actionLabel(label: String, action: (android.widget.TextView) -> Unit) =
@@ -314,7 +311,7 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
             minimumHeight = tideDp(48)
             minimumWidth = tideDp(48)
             setPadding(tideDp(8), 0, tideDp(8), 0)
-            background = context.tideRippleOnly(14)
+            background = context.tideRippleOnly(20)
             isFocusable = true
             setOnClickListener { action(this) }
         }
@@ -326,10 +323,10 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
             render()
         }
         segments.setLabels(listOf("全部 0", "待处理 0", "运行中 0", "已结束 0"))
-        page.column.addView(segments, LinearLayout.LayoutParams(
+        controlDeck.addView(segments, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            tideDp(46),
-        ).apply { topMargin = tideDp(18) })
+            tideDp(54),
+        ))
     }
 
     fun start() {
@@ -353,8 +350,6 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
         generation += 1
         workHandler.removeCallbacksAndMessages(null)
         loading = false
-        haloAnimator?.cancel()
-        haloAnimator = null
         skeletonAnimator?.cancel()
         skeletonAnimator = null
     }
@@ -444,46 +439,50 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
         val data = snapshot
         renderRefresh()
         tools.visibility = if (data == null) GONE else VISIBLE
+        controlDeck.visibility = if (data == null) GONE else VISIBLE
         if (data == null) {
             heroHeading.text = if (loading) "正在同步…" else "还连不上电脑端"
-            heroDetail.text = offlineNotice ?: "连接网关后，这里会显示需要你处理的任务。"
-            heroFreshness.isEnabled = false
-            heroFreshText.text = "等待第一份状态"
+            heroDetail.text = if (loading) "正在读取任务状态" else "请检查网关连接"
+            heroFreshness.visibility = GONE
             setHeroDot(R.color.hero_text_secondary)
             heroPrimary.visibility = View.GONE
             heroNotices.visibility = View.GONE
-            heroConnect.visibility = View.VISIBLE
+            heroConnect.visibility = if (loading) View.VISIBLE else View.GONE
             segments.visibility = View.GONE
             contentList.visibility = View.VISIBLE
             renderErrorBanner()
-            updateHalo(false)
             if (loading) showSkeleton() else showIntroState()
             return
         }
 
         heroHeading.text = when {
-            data.waitingCount > 0 -> "${data.waitingCount} 项需要你处理"
-            data.runningCount > 0 -> "${data.runningCount} 个任务正在运行"
-            else -> "暂无待处理任务"
+            data.waitingCount > 0 -> "${data.waitingCount} 项待处理"
+            data.runningCount > 0 -> "${data.runningCount} 项运行中"
+            else -> "暂无待办"
         }
+        val largeType = resources.configuration.fontScale > 1.3f
         heroDetail.text = when {
-            data.waitingCount > 0 -> "${data.runningCount} 个运行中 · ${data.endedCount} 个已结束"
-            data.runningCount > 0 -> "完成后会在这里留下结果和提醒。"
+            data.waitingCount > 0 -> if (largeType) {
+                "${data.runningCount} 个运行中\n${data.endedCount} 个已结束"
+            } else {
+                "${data.runningCount} 个运行中 · ${data.endedCount} 个已结束"
+            }
+            data.runningCount > 0 -> "${data.endedCount} 项已结束"
             data.tasks.isNotEmpty() -> "最近已结束 ${data.endedCount} 个任务"
             else -> "开始一个会话后，任务会出现在这里。"
         }
-        heroFreshness.isEnabled = true
+        heroFreshness.visibility = VISIBLE
         heroFreshText.text = when {
             offlineNotice != null && !loading -> "离线 · 显示上次结果"
             data.freshness == SnapshotFreshness.STALE -> "数据已过期 · ${relativeTime(data.observedAt)}"
             data.freshness == SnapshotFreshness.UNAVAILABLE -> "还没收到电脑端状态"
-            else -> "更新于 ${relativeTime(data.observedAt)}"
+            else -> "上次更新 · ${relativeTime(data.observedAt)}"
         }
         setHeroDot(if (offlineNotice != null || data.freshness != SnapshotFreshness.LIVE) R.color.hero_warn else R.color.hero_ok)
         heroPrimary.visibility = if (data.waitingCount > 0 || data.runningCount > 0) View.VISIBLE else View.GONE
-        heroPrimary.text = if (data.waitingCount > 0) "去处理" else "查看运行中"
+        heroPrimary.text = if (data.waitingCount > 0) "去处理" else "看进度"
         heroNotices.visibility = View.VISIBLE
-        heroNotices.text = if (data.unreadCount > 0) "通知 · ${data.unreadCount} 未读" else "通知"
+        heroNotices.text = if (data.unreadCount > 0) "通知 · ${data.unreadCount}" else "通知"
         heroConnect.visibility = View.VISIBLE
         segments.visibility = View.VISIBLE
         segments.setLabels(listOf(
@@ -495,7 +494,6 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
         segments.setSelectedIndex(activeFilter.ordinal)
         renderTaskList(data)
         renderErrorBanner()
-        updateHalo(data.waitingCount > 0 || data.runningCount > 0)
     }
 
     private fun setHeroDot(@androidx.annotation.ColorRes color: Int) {
@@ -525,7 +523,7 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
     private fun renderTaskList(data: ActivitySnapshot) {
         val query = search.text.toString().trim()
         val visible = data.searchTasks(activeFilter, query, newestFirst)
-        countLabel.text = "${visible.size} 项任务"
+        countLabel.text = if (query.isBlank()) "" else "${visible.size} 项结果"
         val signature = buildString {
             append(activeFilter.name).append(compact).append(query.isNotEmpty())
             visible.forEach { task ->
@@ -553,7 +551,7 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { bottomMargin = tideDp(12) })
-            if (animateNextList) card.tideEnterFromBelow(delayMs = index * 24L, offsetDp = 12f)
+            if (animateNextList && index < 5) card.tideEnterFromBelow(delayMs = index * 24L, offsetDp = 12f)
         }
         animateNextList = false
     }
@@ -567,13 +565,15 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
 
     private fun emptyCard(message: String): View = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        background = context.tideRounded(R.color.surface, Tide.TASK_RADIUS, R.color.border)
+        background = context.tidePanel(Tide.TASK_RADIUS)
         setPadding(tideDp(20), tideDp(22), tideDp(20), tideDp(22))
-        addView(context.tideIcon(R.drawable.whale_avatar, 40), LinearLayout.LayoutParams(tideDp(40), tideDp(40)))
+        gravity = Gravity.CENTER_HORIZONTAL
+        addView(context.tideIcon(R.drawable.ic_check_circle, 32, R.color.brand), LinearLayout.LayoutParams(tideDp(32), tideDp(32)))
         addView(context.tideHeadline("这里现在很安静").apply {
             setPadding(0, tideDp(12), 0, 0)
         })
         addView(context.tideBody(message).apply {
+            gravity = Gravity.CENTER
             setPadding(0, tideDp(6), 0, 0)
         })
     }
@@ -582,9 +582,9 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
         val waiting = task.state == "needs_input"
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = context.tideRipple(R.color.surface, Tide.TASK_RADIUS, R.color.border)
+            background = context.tidePanel(Tide.TASK_RADIUS, interactive = true)
             clipToOutline = true
-            setPadding(tideDp(18), tideDp(15), tideDp(14), tideDp(16))
+            setPadding(tideDp(18), tideDp(16), tideDp(18), tideDp(if (compact || task.lastReply.isNullOrBlank()) 18 else 6))
             isClickable = true
             isFocusable = true
             contentDescription = "${task.statusLabel()}，${task.title}，${task.progressLabel()}"
@@ -625,7 +625,7 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
         card.addView(context.tideText(task.title, 17f, R.color.text_primary, 600, maxLines = 2, lineSpacing = 1.22f).apply {
             setPadding(0, tideDp(9), 0, 0)
         })
-        if (task.workspace.isNotBlank()) {
+        if (compact && task.workspace.isNotBlank()) {
             card.addView(context.tideText(task.workspace, 12f, R.color.text_secondary, 400, maxLines = 1).apply {
                 setPadding(0, tideDp(4), 0, 0)
                 ellipsize = android.text.TextUtils.TruncateAt.START
@@ -646,7 +646,7 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
         val reply = task.lastReply
         if (!reply.isNullOrBlank()) {
             val actions = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-            actions.addView(actionLabel(if (waiting) "去处理 →" else "打开会话 →") {
+            actions.addView(actionLabel(if (waiting) "去处理" else "打开会话") {
                 onOpenSession(task.sessionId)
             })
             actions.addView(View(context), LinearLayout.LayoutParams(0, 0, 1f))
@@ -657,7 +657,7 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
                     android.widget.Toast.makeText(context, "回复已复制", android.widget.Toast.LENGTH_SHORT).show()
                 }
             })
-            card.addView(actions)
+            card.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = tideDp(6) })
         }
         return card
     }
@@ -713,7 +713,7 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
 
     private fun skeletonCard(): View = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        background = context.tideRounded(R.color.surface, Tide.TASK_RADIUS, R.color.border)
+        background = context.tidePanel(Tide.TASK_RADIUS)
         setPadding(tideDp(18), tideDp(16), tideDp(18), tideDp(18))
         fun bar(widthDp: Int, heightDp: Int, topDp: Int) {
             addView(View(context).apply { background = context.tideRounded(R.color.surface_muted, 7) },
@@ -737,7 +737,7 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
         renderedTaskSignature = ""
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = context.tideRounded(R.color.surface, Tide.TASK_RADIUS, R.color.border)
+            background = context.tidePanel(Tide.TASK_RADIUS)
             setPadding(tideDp(20), tideDp(22), tideDp(20), tideDp(20))
         }
         card.addView(context.tideIcon(R.drawable.ic_server, 32, R.color.brand), LinearLayout.LayoutParams(tideDp(32), tideDp(32)))
@@ -755,32 +755,6 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
         contentList.addView(card)
     }
 
-    private fun updateHalo(active: Boolean) {
-        if (haloAnimator != null && !active) {
-            haloAnimator?.cancel()
-            haloAnimator = null
-            heroHalo.alpha = 0f
-        }
-        if (!active) {
-            heroHalo.alpha = 0f
-            return
-        }
-        if (!Tide.motionEnabled()) {
-            heroHalo.alpha = 0.35f
-            return
-        }
-        if (haloAnimator == null) {
-            heroHalo.alpha = 0.2f
-            haloAnimator = ObjectAnimator.ofFloat(heroHalo, View.ALPHA, 0.14f, 0.55f).apply {
-                duration = 2100
-                repeatCount = ValueAnimator.INFINITE
-                repeatMode = ValueAnimator.REVERSE
-                interpolator = PathInterpolator(0.4f, 0f, 0.6f, 1f)
-                start()
-            }
-        }
-    }
-
     private fun showNotifications() {
         val existing = openSheet
         if (existing != null && existing.isShowing) {
@@ -796,7 +770,7 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
 
     private fun populateNoticeSheet(sheet: TideSheet) {
         val data = snapshot ?: return
-        sheet.titleView.text = if (data.unreadCount > 0) "通知 · ${data.unreadCount} 未读" else "通知"
+        sheet.titleView.text = if (data.unreadCount > 0) "通知 (${data.unreadCount})" else "通知"
         sheet.headerActions.removeAllViews()
         if (data.unreadCount > 0) {
             val markAll = context.tideText("全部已读", 13f, R.color.brand, 600).apply {
@@ -804,7 +778,8 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
                 isFocusable = true
                 gravity = Gravity.CENTER
                 setPadding(tideDp(10), tideDp(8), tideDp(10), tideDp(8))
-                background = context.tideRippleOnly(14)
+                minimumHeight = tideDp(48)
+                background = context.tideRippleOnly(24)
                 setOnClickListener { markRead(null) }
             }
             sheet.headerActions.addView(markAll)
@@ -864,7 +839,7 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
                 })
             }
             if (unread) {
-                row.background = context.tideRipple(R.color.surface_muted, 18)
+                row.background = context.tidePanel(Tide.TASK_RADIUS, interactive = true)
             }
             sheet.content.addView(row, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,

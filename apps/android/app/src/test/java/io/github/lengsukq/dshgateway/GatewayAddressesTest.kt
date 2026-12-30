@@ -5,6 +5,17 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class GatewayAddressesTest {
+    @Test fun verifiedAliasPrefersCurrentLoginOverStaleLocalCopy() {
+        assertEquals(listOf("fresh", "old"), routeCredentials(true, "a", "a", "fresh", "fresh", "old"))
+        assertEquals(listOf("device"), routeCredentials(true, "a", "a", null, "device", null))
+    }
+
+    @Test fun unknownOrDifferentGatewayCannotReceiveSharedLogin() {
+        assertEquals(emptyList<String>(), routeCredentials(true, null, null, "fresh", "device", null))
+        assertEquals(listOf("local"), routeCredentials(true, "a", "b", "fresh", "device", "local"))
+        assertEquals(emptyList<String>(), routeCredentials(false, "a", "a", "fresh", "device", null))
+    }
+
     @Test fun normalizesOriginsAndPreservesOrder() {
         val rows = parseAddresses("""{"remotes":[
             {"baseUrl":"https://Home.example:443/","label":" Home "},

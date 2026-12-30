@@ -30,13 +30,7 @@ internal class GatewayConnectionView(context: Context) : FrameLayout(context), G
     var onScrollChanged: (scrollY: Int, deltaY: Int) -> Unit = { _, _ -> }
 
     private val page = TidePage(context)
-    private val autoChip = context.tideText("自动择优", 12f, R.color.brand, 600).apply {
-        background = context.tideRounded(R.color.accent_soft, 14)
-        setPadding(tideDp(9), tideDp(4), tideDp(9), tideDp(4))
-        visibility = View.GONE
-    }
     private val autoListener = android.widget.CompoundButton.OnCheckedChangeListener { _, checked ->
-        autoChip.visibility = if (checked) View.VISIBLE else View.GONE
         onAutoChanged(checked)
     }
     private val autoSwitch = SwitchCompat(context).apply {
@@ -57,17 +51,16 @@ internal class GatewayConnectionView(context: Context) : FrameLayout(context), G
     fun setAutoEnabled(enabled: Boolean) {
         autoSwitch.setOnCheckedChangeListener(null)
         autoSwitch.isChecked = enabled
-        autoChip.visibility = if (enabled) View.VISIBLE else View.GONE
         autoSwitch.setOnCheckedChangeListener(autoListener)
     }
 
-    private val activeName = context.tideText("尚未选择地址", 21f, R.color.text_primary, 700)
-    private val activeUrl = context.tideText("", 12.5f, R.color.text_secondary, 400).apply {
+    private val activeName = context.tideText("尚未选择地址", 20f, R.color.hero_text, 700, maxLines = 2)
+    private val activeUrl = context.tideText("", 12.5f, R.color.hero_text_secondary, 400).apply {
         typeface = Typeface.MONOSPACE
-        maxLines = 2
-        ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+        maxLines = 3
+        ellipsize = android.text.TextUtils.TruncateAt.END
     }
-    private val activeLatency = context.tideText("", 12f, R.color.text_secondary, 600).apply {
+    private val activeLatency = context.tideText("", 12.5f, R.color.hero_text_secondary, 600).apply {
         fontFeatureSettings = "tnum"
     }
     private val messageView = context.tideText("", 13f, R.color.text_secondary, 500, lineSpacing = 1.3f)
@@ -77,14 +70,13 @@ internal class GatewayConnectionView(context: Context) : FrameLayout(context), G
     private var currentBase: String = ""
 
     init {
-        background = context.resources.getDrawable(R.drawable.bg_page, context.theme)
         addView(page, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         page.onScrollChanged = { scrollY, deltaY -> onScrollChanged(scrollY, deltaY) }
         page.attachCollapsedHeader("连接")
         buildHeader()
         buildCurrentCard()
         messageView.apply {
-            background = context.tideRounded(R.color.surface_muted, 16)
+            background = context.tidePanel(28)
             setPadding(tideDp(14), tideDp(10), tideDp(14), tideDp(10))
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             visibility = View.GONE
@@ -109,12 +101,8 @@ internal class GatewayConnectionView(context: Context) : FrameLayout(context), G
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.TOP
         }
-        val copy = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        copy.addView(context.tideDisplay("连接"))
-        copy.addView(context.tideBody("自动同步局域网与外网路线，并可优先择快。").apply {
-            setPadding(0, tideDp(7), 0, 0)
-        })
-        header.addView(copy, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        header.gravity = Gravity.CENTER_VERTICAL
+        header.addView(context.tideDisplay("连接"), LinearLayout.LayoutParams(0, -2, 1f))
         val refresh = context.tideIconButton(R.drawable.ic_panel_refresh, "刷新地址并测速")
         refresh.setOnClickListener {
             if (Tide.motionEnabled()) {
@@ -122,16 +110,15 @@ internal class GatewayConnectionView(context: Context) : FrameLayout(context), G
             }
             onRefreshAddresses()
         }
-        header.addView(refresh, LinearLayout.LayoutParams(tideDp(44), tideDp(44)).apply {
-            topMargin = tideDp(4)
-        })
+        header.addView(refresh, LinearLayout.LayoutParams(tideDp(48), tideDp(48)))
         page.column.addView(header)
     }
 
     private fun buildCurrentCard() {
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = context.tideRounded(R.color.surface, Tide.HERO_RADIUS, R.color.border)
+            background = context.tideHeroBackground()
+            clipToOutline = true
             setPadding(tideDp(20), tideDp(20), tideDp(20), tideDp(16))
         }
         val top = LinearLayout(context).apply {
@@ -139,9 +126,9 @@ internal class GatewayConnectionView(context: Context) : FrameLayout(context), G
             gravity = Gravity.CENTER_VERTICAL
         }
         val badge = FrameLayout(context).apply {
-            background = context.tideRounded(R.color.accent_soft, 18)
+            background = context.tideRounded(R.color.hero_chip, 18)
         }
-        val icon = context.tideIcon(R.drawable.ic_tab_connection, 24, R.color.brand)
+        val icon = context.tideIcon(R.drawable.ic_tab_connection, 24, R.color.hero_text)
         badge.addView(icon, FrameLayout.LayoutParams(tideDp(24), tideDp(24), Gravity.CENTER))
         top.addView(badge, LinearLayout.LayoutParams(tideDp(48), tideDp(48)))
         val names = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
@@ -160,22 +147,18 @@ internal class GatewayConnectionView(context: Context) : FrameLayout(context), G
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, tideDp(14), 0, 0)
         }
-        val state = context.tideText("当前使用", 12f, R.color.brand, 600).apply {
-            background = context.tideRounded(R.color.accent_soft, 14)
+        val state = context.tideText("当前使用", 12f, R.color.hero_button_text, 600).apply {
+            background = context.tideRounded(R.color.hero_button_fill, 14)
             setPadding(tideDp(9), tideDp(4), tideDp(9), tideDp(4))
         }
         footer.addView(state)
-        footer.addView(autoChip, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { marginStart = tideDp(6) })
         footer.addView(activeLatency, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { marginStart = tideDp(10) })
         card.addView(footer)
         card.addView(View(context).apply {
-            setBackgroundColor(context.tideColor(R.color.divider))
+            setBackgroundColor(context.tideColor(R.color.hero_chip))
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, tideDp(1)).apply {
             topMargin = tideDp(16)
         })
@@ -188,8 +171,8 @@ internal class GatewayConnectionView(context: Context) : FrameLayout(context), G
             setOnClickListener { autoSwitch.performClick() }
         }
         val autoCopy = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        autoCopy.addView(context.tideText("自动选择延迟最低地址", 15.5f, R.color.text_primary, 600))
-        autoCopy.addView(context.tideCaption("在已验证的地址间自动择快；手选地址后会切回手动。").apply {
+        autoCopy.addView(context.tideText("优先使用低延迟地址", 15.5f, R.color.hero_text, 600))
+        autoCopy.addView(context.tideText("手动选择地址后会关闭此选项。", 13f, R.color.hero_text_secondary, 400).apply {
             setPadding(0, tideDp(3), 0, 0)
         })
         autoRow.addView(autoCopy, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -208,7 +191,7 @@ internal class GatewayConnectionView(context: Context) : FrameLayout(context), G
 
     private fun buildActions() {
         val buttons = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = if (resources.configuration.fontScale > 1.25f) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             setPadding(0, tideDp(20), 0, 0)
         }
         val scan = context.tidePrimaryButton("扫码配对", R.drawable.ic_qr_scan).apply {
@@ -216,20 +199,21 @@ internal class GatewayConnectionView(context: Context) : FrameLayout(context), G
         }
         val manual = context.tideSecondaryButton("手动输入", R.drawable.ic_panel_add).apply {
             setOnClickListener { onManual() }
-            background = context.tideRipple(R.color.surface, 16, R.color.border)
+            background = context.tidePanel(Tide.TASK_RADIUS, interactive = true)
         }
         buttons.isBaselineAligned = false
-        scan.minimumHeight = tideDp(52)
-        manual.minimumHeight = tideDp(52)
-        buttons.addView(scan, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        buttons.addView(manual, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginStart = tideDp(10)
-        })
+        if (buttons.orientation == LinearLayout.VERTICAL) {
+            buttons.addView(scan, LinearLayout.LayoutParams(-1, -2))
+            buttons.addView(manual, LinearLayout.LayoutParams(-1, -2).apply { topMargin = tideDp(10) })
+        } else {
+            buttons.addView(scan, LinearLayout.LayoutParams(0, -2, 1f))
+            buttons.addView(manual, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = tideDp(10) })
+        }
         page.column.addView(buttons)
         val login = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = context.tideRipple(R.color.surface, 20, R.color.border)
+            background = context.tidePanel(Tide.TASK_RADIUS, interactive = true)
             isClickable = true
             isFocusable = true
             minimumHeight = tideDp(58)
@@ -255,16 +239,23 @@ internal class GatewayConnectionView(context: Context) : FrameLayout(context), G
         activeUrl.text = current
         activeLatency.text = active?.third ?: ""
         activeLatency.setTextColor(context.tideColor(when {
-            active?.third?.contains("ms") == true -> R.color.status_connected
-            active?.third?.contains("检测") == true || active?.third.isNullOrBlank() -> R.color.text_secondary
-            else -> R.color.status_warning
+            active?.third?.contains("ms") == true -> R.color.hero_ok
+            active?.third?.contains("检测") == true || active?.third.isNullOrBlank() -> R.color.hero_text_secondary
+            else -> R.color.hero_warn
         }))
-        addressesHeading.text = if (rows.size > 1) "连接地址 · ${rows.size}" else "连接地址"
+        val onlyCurrent = rows.size == 1 && active != null
+        addressesHeading.setTideVisible(true)
+        addressList.setTideVisible(true)
+        addressesHeading.text = if (rows.size > 1) "连接地址 · ${rows.size}" else "备用地址"
         addressList.removeAllViews()
-        if (rows.isEmpty()) {
-            addressList.addView(context.tideBody("还没有可用地址。可以手动输入网关地址，或让电脑端发起配对。").apply {
-                setPadding(tideDp(2), tideDp(8), tideDp(2), tideDp(8))
-            })
+        if (rows.isEmpty() || onlyCurrent) {
+            val title = if (rows.isEmpty()) "还没有可用地址" else "还没有备用地址"
+            val copy = if (rows.isEmpty()) {
+                "可以先手动输入网关地址，或让电脑端生成配对二维码。"
+            } else {
+                "在电脑端 DSH 远程面板添加外网地址后，这里会出现可一键切换的连接。"
+            }
+            addressList.addView(emptyAddressCard(title, copy))
             return
         }
         rows.forEach { (url, label, latency) ->
@@ -279,16 +270,13 @@ internal class GatewayConnectionView(context: Context) : FrameLayout(context), G
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = context.tideRipple(
-                if (selected) R.color.accent_soft else R.color.surface,
-                20,
-                if (selected) R.color.brand else R.color.border,
-            )
+            background = if (selected) context.tideRipple(R.color.accent_soft, Tide.TASK_RADIUS, R.color.brand)
+                else context.tidePanel(Tide.TASK_RADIUS, interactive = true)
             isClickable = true
             isFocusable = true
             isSelected = selected
-            minimumHeight = tideDp(68)
-            setPadding(tideDp(14), tideDp(12), tideDp(14), tideDp(12))
+            minimumHeight = tideDp(72)
+            setPadding(tideDp(16), tideDp(14), tideDp(16), tideDp(14))
             contentDescription = "$label，$url，$latency${if (selected) "，当前使用" else ""}"
             setOnClickListener {
                 if (autoSwitch.isChecked) {
@@ -306,8 +294,8 @@ internal class GatewayConnectionView(context: Context) : FrameLayout(context), G
             card.addView(empty, LinearLayout.LayoutParams(tideDp(18), tideDp(18)))
         }
         val copy = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        copy.addView(context.tideText(label.ifBlank { url }, 15.5f, R.color.text_primary, if (selected) 600 else 500, maxLines = 1))
-        copy.addView(context.tideText(url, 12f, R.color.text_secondary, 400, maxLines = 1).apply {
+        copy.addView(context.tideText(label.ifBlank { url }, 16f, R.color.text_primary, if (selected) 600 else 500, maxLines = 1))
+        copy.addView(context.tideText(url, 12.5f, R.color.text_secondary, 400, maxLines = 1).apply {
             typeface = Typeface.MONOSPACE
             setPadding(0, tideDp(4), 0, 0)
         })
@@ -319,7 +307,7 @@ internal class GatewayConnectionView(context: Context) : FrameLayout(context), G
             latency.contains("检测") || latency.isBlank() -> R.color.text_secondary to R.color.surface_muted
             else -> R.color.status_warning to R.color.warning_soft
         }
-        card.addView(context.tideText(latency, 11.5f, latencyColor, 600).apply {
+        card.addView(context.tideText(latency, 12f, latencyColor, 600).apply {
             fontFeatureSettings = "tnum"
             background = context.tideRounded(latencyBg, 12)
             setPadding(tideDp(8), tideDp(4), tideDp(8), tideDp(4))
@@ -329,6 +317,24 @@ internal class GatewayConnectionView(context: Context) : FrameLayout(context), G
             ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { marginStart = tideDp(8) })
         return card
+    }
+
+    private fun emptyAddressCard(title: String, message: String): View = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = context.tidePanel(Tide.TASK_RADIUS)
+        setPadding(tideDp(18), tideDp(18), tideDp(18), tideDp(18))
+        addView(context.tideIcon(R.drawable.ic_globe, 26, R.color.brand), LinearLayout.LayoutParams(
+            tideDp(26), tideDp(26),
+        ))
+        val copy = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        copy.addView(context.tideText(title, 16f, R.color.text_primary, 600))
+        copy.addView(context.tideText(message, 13f, R.color.text_secondary, 400, lineSpacing = 1.32f).apply {
+            setPadding(0, tideDp(4), 0, 0)
+        })
+        addView(copy, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = tideDp(14)
+        })
     }
 
     override fun showMessage(message: String) {

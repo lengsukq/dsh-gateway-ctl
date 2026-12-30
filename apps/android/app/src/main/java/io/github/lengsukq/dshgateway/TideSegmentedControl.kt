@@ -21,11 +21,11 @@ internal class TideSegmentedControl(context: Context) : HorizontalScrollView(con
     private val row = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(0, tideDp(3), 0, tideDp(3))
+        setPadding(tideDp(3), tideDp(3), tideDp(3), tideDp(3))
     }
     private val indicator = View(context)
     private val items = mutableListOf<TextView>()
-    private var selected = 0
+    private var selected = -1
     private var indicatorPlaced = false
 
     init {
@@ -33,9 +33,9 @@ internal class TideSegmentedControl(context: Context) : HorizontalScrollView(con
         overScrollMode = View.OVER_SCROLL_NEVER
         isFillViewport = true
         clipToOutline = true
-        background = context.tideRounded(R.color.surface_muted, 23, R.color.border)
+        background = context.tidePanel(Tide.TASK_RADIUS - 8)
         frame.layoutParams = LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        indicator.background = context.tideRounded(R.color.surface_tint, 20)
+        indicator.background = context.tideRounded(R.color.brand, Tide.TASK_RADIUS - 12)
         frame.addView(indicator, FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT))
         frame.addView(row, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -43,7 +43,7 @@ internal class TideSegmentedControl(context: Context) : HorizontalScrollView(con
             Gravity.CENTER_HORIZONTAL,
         ))
         addView(frame, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeIndicator(false) }
+        row.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeIndicator(false) }
     }
 
     fun setLabels(labels: List<String>) {
@@ -54,9 +54,9 @@ internal class TideSegmentedControl(context: Context) : HorizontalScrollView(con
                     includeFontPadding = false
                     isClickable = true
                     isFocusable = true
-                    minHeight = tideDp(40)
-                    setPadding(tideDp(12), 0, tideDp(12), 0)
-                    background = context.tideRippleOnly(18)
+                    minHeight = tideDp(48)
+                    setPadding(tideDp(9), 0, tideDp(9), 0)
+                    background = context.tideRippleOnly(Tide.TASK_RADIUS - 12)
                     setOnClickListener {
                         setSelectedIndex(index, notify = true)
                     }
@@ -68,7 +68,11 @@ internal class TideSegmentedControl(context: Context) : HorizontalScrollView(con
                 ))
             }
         }
-        labels.forEachIndexed { index, label -> items.getOrNull(index)?.text = label }
+        labels.forEachIndexed { index, label ->
+            val item = items[index]
+            if (item.text != label) item.text = label
+        }
+        if (selected < 0 && items.isNotEmpty()) setSelectedIndex(0)
     }
 
     fun setSelectedIndex(index: Int, notify: Boolean = false) {
@@ -77,7 +81,7 @@ internal class TideSegmentedControl(context: Context) : HorizontalScrollView(con
         selected = clamped
         items.forEachIndexed { i, item ->
             val active = i == clamped
-            item.setTextColor(context.tideColor(if (active) R.color.brand else R.color.text_secondary))
+            item.setTextColor(context.tideColor(if (active) R.color.on_brand else R.color.text_secondary))
             item.typeface = context.tideTypeface(if (active) 600 else 500)
             item.isSelected = active
             ViewCompat.setStateDescription(item, if (active) "已选择" else null)
@@ -89,7 +93,6 @@ internal class TideSegmentedControl(context: Context) : HorizontalScrollView(con
     private fun placeIndicator(animate: Boolean) {
         val item = items.getOrNull(selected) ?: return
         if (item.width == 0 || frame.height == 0) {
-            post { placeIndicator(false) }
             return
         }
         val targetX = row.left + item.left.toFloat()
@@ -100,6 +103,11 @@ internal class TideSegmentedControl(context: Context) : HorizontalScrollView(con
         params.topMargin = tideDp(3)
         params.gravity = Gravity.TOP or Gravity.START
         indicator.layoutParams = params
+        if (animate) {
+            val left = targetX.toInt()
+            val offset = left + targetWidth / 2 - width / 2
+            if (Tide.motionEnabled()) smoothScrollTo(offset, 0) else scrollTo(offset, 0)
+        }
         if (!indicatorPlaced) {
             indicatorPlaced = true
             indicator.translationX = targetX

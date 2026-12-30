@@ -1,18 +1,10 @@
 package io.github.lengsukq.dshgateway
 
 import android.content.Context
-import android.content.res.Configuration
-import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
-import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
-import android.view.WindowManager
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
@@ -22,8 +14,7 @@ import android.widget.TextView
 import androidx.activity.ComponentDialog
 import androidx.activity.OnBackPressedCallback
 import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.doOnPreDraw
 
 /**
  * A bottom sheet with a frosted functional surface and a firm, simple way out.
@@ -44,7 +35,15 @@ internal class TideSheet(
 
     private val root = FrameLayout(context)
     private val scrim = View(context)
-    private val panel = LinearLayout(context)
+    private val panel = object : LinearLayout(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val width = minOf(MeasureSpec.getSize(widthMeasureSpec), context.tideDp(580))
+            val available = MeasureSpec.getSize(heightMeasureSpec)
+            val limit = maxOf(context.tideDp(360), (available * heightFraction).toInt())
+            super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(minOf(available, limit), MeasureSpec.AT_MOST))
+        }
+    }
     private var closing = false
 
     init {
@@ -65,40 +64,39 @@ internal class TideSheet(
 
         panel.orientation = LinearLayout.VERTICAL
         panel.clipToOutline = true
-        panel.background = sheetBackground(context)
-        panel.elevation = context.tideDp(18).toFloat()
+        panel.background = context.tideSheetSurface()
+        panel.elevation = context.tideDp(8).toFloat()
         root.addView(panel, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM,
-        ))
-
-        val handle = View(context).apply {
-            background = context.tideRounded(R.color.divider, 2)
-        }
-        panel.addView(handle, LinearLayout.LayoutParams(context.tideDp(36), context.tideDp(4)).apply {
-            topMargin = context.tideDp(10)
-            gravity = Gravity.CENTER_HORIZONTAL
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
+        ).apply {
+            val gap = context.tideDp(10)
+            setMargins(gap, gap, gap, gap)
         })
 
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(context.tideDp(20), context.tideDp(10), context.tideDp(14), context.tideDp(10))
+            setPadding(context.tideDp(22), context.tideDp(14), context.tideDp(14), context.tideDp(8))
         }
         ViewCompat.setAccessibilityHeading(titleView, true)
         header.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(headerActions, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        val closeButton = context.tideIconButton(R.drawable.ic_panel_close, "关闭", sizeDp = 40).apply {
-            background = context.tideRipple(R.color.surface_muted, 20, R.color.glass_stroke)
+        val largeText = context.resources.configuration.fontScale > 1.3f
+        if (!largeText) header.addView(headerActions)
+        val closeButton = context.tideIconButton(R.drawable.ic_panel_close, "关闭", sizeDp = 48).apply {
+            background = context.tideRipple(R.color.surface_muted, 24, R.color.glass_stroke)
             setPadding(context.tideDp(10), context.tideDp(10), context.tideDp(10), context.tideDp(10))
         }
         closeButton.setOnClickListener { closeAnimated() }
-        header.addView(closeButton, LinearLayout.LayoutParams(context.tideDp(40), context.tideDp(40)).apply {
+        header.addView(closeButton, LinearLayout.LayoutParams(context.tideDp(48), context.tideDp(48)).apply {
             marginStart = context.tideDp(8)
         })
         panel.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
+        if (largeText) panel.addView(headerActions, LinearLayout.LayoutParams(-2, -2).apply {
+            marginStart = context.tideDp(16)
+        })
         val scroll = ScrollView(context).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
@@ -106,82 +104,24 @@ internal class TideSheet(
             clipToPadding = false
             clipChildren = false
         }
-        val contentPadding = context.tideDp(20)
+        val contentPadding = context.tideDp(14)
         content.clipToPadding = false
         content.clipChildren = false
-        content.setPadding(contentPadding, context.tideDp(4), contentPadding, context.tideDp(28))
+        content.setPadding(contentPadding, context.tideDp(4), contentPadding, context.tideDp(14))
         scroll.addView(content, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        panel.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        panel.addView(scroll, LinearLayout.LayoutParams(-1, -2))
         panel.setPadding(0, 0, 0, context.tideDp(4))
         setContentView(root)
-        val night = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        window?.apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            setDimAmount(0f)
-            addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
-            statusBarColor = Color.TRANSPARENT
-            navigationBarColor = Color.TRANSPARENT
-            if (Build.VERSION.SDK_INT >= 31) {
-                setBackgroundBlurRadius(context.tideDp(24))
-            }
-            WindowCompat.getInsetsController(this, root).apply {
-                isAppearanceLightStatusBars = !night
-                isAppearanceLightNavigationBars = !night
-            }
-        }
-        WindowCompat.setDecorFitsSystemWindows(window!!, false)
-        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val bars = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
-            )
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            insets
-        }
-        setOnDismissListener {
-            // Nothing is held by this dialog beyond its view tree.
-        }
-    }
-
-    private fun sheetBackground(context: Context): Drawable {
-        val radius = context.tideDp(Tide.SHEET_RADIUS).toFloat()
-        val radii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
-        val night = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        val baseColor = if (night) {
-            if (Build.VERSION.SDK_INT >= 31) Color.argb(232, 11, 22, 30) else context.tideColor(R.color.page_background)
-        } else {
-            if (Build.VERSION.SDK_INT >= 31) Color.argb(240, 241, 246, 249) else context.tideColor(R.color.page_background)
-        }
-        val base = GradientDrawable().apply {
-            setColor(baseColor)
-            cornerRadii = radii
-            setStroke(context.tideDp(1), context.tideColor(R.color.glass_stroke))
-        }
-        val sheen = GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(
-                if (night) Color.argb(30, 255, 255, 255) else Color.argb(135, 255, 255, 255),
-                Color.TRANSPARENT,
-            ),
-        ).apply {
-            cornerRadii = radii
-        }
-        return LayerDrawable(arrayOf(base, sheen)).apply {
-            setLayerInset(1, 0, 0, 0, context.tideDp(120))
-        }
+        window?.tideDialogWindow(root)
     }
 
     override fun show() {
         super.show()
         closing = false
-        root.post {
-            if (!isShowing || closing) return@post
-            val targetHeight = (root.height * heightFraction).toInt().coerceAtLeast(context.tideDp(320))
-            val params = panel.layoutParams
-            params.height = targetHeight
-            panel.layoutParams = params
+        root.doOnPreDraw {
+            if (!isShowing || closing) return@doOnPreDraw
             if (Tide.motionEnabled()) {
-                panel.translationY = targetHeight.toFloat()
+                panel.translationY = panel.height.toFloat()
                 scrim.alpha = 0f
                 panel.animate()
                     .translationY(0f)

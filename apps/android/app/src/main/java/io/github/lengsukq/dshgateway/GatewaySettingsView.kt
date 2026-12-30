@@ -42,7 +42,6 @@ internal class GatewaySettingsView(context: Context) : FrameLayout(context) {
     private var pendingAction: (() -> Unit)? = null
 
     init {
-        background = context.resources.getDrawable(R.drawable.bg_page, context.theme)
         addView(page, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         page.onScrollChanged = { scrollY, deltaY -> onScrollChanged(scrollY, deltaY) }
         page.attachCollapsedHeader("设置")
@@ -59,45 +58,34 @@ internal class GatewaySettingsView(context: Context) : FrameLayout(context) {
             ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = tideDp(22) })
         notificationCard.orientation = LinearLayout.VERTICAL
-        notificationCard.background = context.tideRounded(R.color.surface, Tide.CARD_RADIUS, R.color.border)
-        notificationCard.setPadding(tideDp(18), tideDp(18), tideDp(18), tideDp(10))
+        notificationCard.background = context.tidePanel()
+        notificationCard.setPadding(tideDp(20), tideDp(20), tideDp(20), tideDp(12))
 
         val top = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         val dotHolder = FrameLayout(context).apply {
-            background = context.tideRounded(R.color.surface_muted, 14)
+            background = context.tideRounded(R.color.surface_muted, 20)
         }
-        statusDot.layoutParams = FrameLayout.LayoutParams(tideDp(9), tideDp(9), Gravity.CENTER)
+        statusDot.layoutParams = FrameLayout.LayoutParams(tideDp(10), tideDp(10), Gravity.CENTER)
         dotHolder.addView(statusDot)
-        top.addView(dotHolder, LinearLayout.LayoutParams(tideDp(28), tideDp(28)))
+        top.addView(dotHolder, LinearLayout.LayoutParams(tideDp(40), tideDp(40)))
         top.addView(statusTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginStart = tideDp(10)
+            marginStart = tideDp(12)
         })
         notificationCard.addView(top)
         statusExplanation.setPadding(0, tideDp(8), 0, 0)
         notificationCard.addView(statusExplanation)
 
         nextButton.apply {
-            textSize = 14f
-            isAllCaps = false
-            stateListAnimator = null
-            minHeight = tideDp(46)
-            minimumHeight = tideDp(46)
-            backgroundTintList = null
-            setBackgroundResource(R.drawable.bg_button_primary)
-            setTextColor(androidx.core.content.ContextCompat.getColorStateList(context, R.color.primary_button_content))
-            typeface = context.tideTypeface(600)
-            includeFontPadding = false
-            gravity = Gravity.CENTER
-            setPadding(tideDp(14), 0, tideDp(14), 0)
+            tideButtonSurface(primary = true)
             visibility = View.GONE
             setOnClickListener { pendingAction?.invoke() }
         }
         notificationCard.addView(nextButton, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            tideDp(46),
+            ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = tideDp(14) })
         notificationCard.addView(rowDivider(), LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -107,7 +95,7 @@ internal class GatewaySettingsView(context: Context) : FrameLayout(context) {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
         ))
-        notificationCard.addView(rowItem(R.drawable.ic_server, "后台运行设置") { onBatterySettings() }, LinearLayout.LayoutParams(
+        notificationCard.addView(rowItem(R.drawable.ic_power, "后台运行设置") { onBatterySettings() }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
         ))
@@ -119,25 +107,25 @@ internal class GatewaySettingsView(context: Context) : FrameLayout(context) {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = tideDp(10) })
-        page.column.addView(context.tideCaption("手机重启或系统停止后台服务后，重新打开 App 即可尝试恢复通知。").apply {
+        page.column.addView(context.tideCaption("重启或后台服务停止后，重新打开应用可恢复通知。").apply {
             setPadding(tideDp(4), tideDp(8), tideDp(4), 0)
         })
     }
 
     private fun buildGatewayCard() {
-        page.column.addView(sectionLabel("网关连接"), LinearLayout.LayoutParams(
+        page.column.addView(sectionLabel("连接与文件"), LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = tideDp(24) })
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = context.tideRounded(R.color.surface, Tide.CARD_RADIUS, R.color.border)
-            setPadding(tideDp(10), tideDp(10), tideDp(10), tideDp(10))
+            background = context.tidePanel()
+            setPadding(tideDp(12), tideDp(12), tideDp(12), tideDp(12))
         }
         card.addView(rowItem(R.drawable.ic_download, "下载中心", context.tideCaption("队列、记录与保存目录")) { onDownloads() })
-        card.addView(rowDivider(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, tideDp(1)))
+        card.addView(rowDivider(), LinearLayout.LayoutParams(-1, tideDp(1)).apply { marginStart = tideDp(73) })
         card.addView(rowItem(R.drawable.ic_server, "管理连接", hostView) { onOpenConnection() })
-        card.addView(rowDivider(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, tideDp(1)))
+        card.addView(rowDivider(), LinearLayout.LayoutParams(-1, tideDp(1)).apply { marginStart = tideDp(73) })
         card.addView(rowItem(R.drawable.ic_panel_refresh, "刷新会话页面") { onRefreshSession() }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -156,11 +144,11 @@ internal class GatewaySettingsView(context: Context) : FrameLayout(context) {
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = context.tideRipple(R.color.danger_soft, Tide.CARD_RADIUS, R.color.border)
+            background = context.tideRipple(R.color.danger_soft, Tide.CARD_RADIUS, R.color.glass_stroke)
             isClickable = true
             isFocusable = true
             minimumHeight = tideDp(64)
-            setPadding(tideDp(16), tideDp(14), tideDp(14), tideDp(14))
+            setPadding(tideDp(16), tideDp(16), tideDp(16), tideDp(16))
             setOnClickListener { onClearLogin() }
             tidePressScale(0.985f)
             contentDescription = "清除本机登录"
@@ -197,7 +185,8 @@ internal class GatewaySettingsView(context: Context) : FrameLayout(context) {
         ))
     }
 
-    private fun sectionLabel(value: CharSequence): TextView = context.tideText(value, 14f, R.color.text_secondary, 600).apply {
+    private fun sectionLabel(value: CharSequence): TextView = context.tideText(value, 13.5f, R.color.text_secondary, 600).apply {
+        setPadding(tideDp(8), 0, 0, 0)
         ViewCompat.setAccessibilityHeading(this, true)
     }
 
@@ -213,22 +202,22 @@ internal class GatewaySettingsView(context: Context) : FrameLayout(context) {
     ): View = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        background = context.tideRippleOnly(16)
+        background = context.tideRippleOnly(22)
         isClickable = true
         isFocusable = true
-        minimumHeight = tideDp(56)
+        minimumHeight = tideDp(68)
         setPadding(tideDp(6), tideDp(6), tideDp(4), tideDp(6))
         setOnClickListener { click() }
         tidePressScale(0.985f)
         val iconHolder = FrameLayout(context).apply {
-            background = context.tideRounded(R.color.surface_muted, 13)
+            background = context.tideRounded(R.color.accent_soft, 22)
         }
-        iconHolder.addView(context.tideIcon(icon, 19, R.color.brand), FrameLayout.LayoutParams(tideDp(19), tideDp(19), Gravity.CENTER))
-        addView(iconHolder, LinearLayout.LayoutParams(tideDp(36), tideDp(36)))
+        iconHolder.addView(context.tideIcon(icon, 21, R.color.brand), FrameLayout.LayoutParams(tideDp(21), tideDp(21), Gravity.CENTER))
+        addView(iconHolder, LinearLayout.LayoutParams(tideDp(44), tideDp(44)))
         val labels = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(tideDp(11), 0, tideDp(6), 0)
-            addView(context.tideText(title, 15f, R.color.text_primary, 500))
+            setPadding(tideDp(12), 0, tideDp(6), 0)
+            addView(context.tideText(title, 15.5f, R.color.text_primary, 500))
             subtitle?.let {
                 it.setPadding(0, tideDp(4), 0, 0)
                 addView(it)

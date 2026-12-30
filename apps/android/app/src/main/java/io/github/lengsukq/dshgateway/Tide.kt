@@ -36,11 +36,14 @@ import kotlin.math.roundToInt
 internal object Tide {
     const val GUTTER = 20
     const val MAX_CONTENT_WIDTH_DP = 720
-    const val HERO_RADIUS = 28
-    const val CARD_RADIUS = 24
-    const val TASK_RADIUS = 22
-    const val SHEET_RADIUS = 30
-    const val DOCK_HEIGHT = 54
+    const val HERO_RADIUS = 40
+    const val CARD_RADIUS = 36
+    const val TASK_RADIUS = 30
+    const val SHEET_RADIUS = 40
+    const val DOCK_HEIGHT = 72
+    const val DOCK_GAP = 10
+    const val COMPACT_GUTTER = 16
+    const val MAX_DOCK_WIDTH_DP = 480
     const val MOTION_QUICK = 140L
     const val MOTION_STANDARD = 220L
     const val MOTION_ENTER = 280L
@@ -84,7 +87,6 @@ internal fun Context.tideText(
     setTextColor(tideColor(color))
     typeface = tideTypeface(weight)
     includeFontPadding = false
-    if (lineSpacing != 1f) setLineSpacing(0f, lineSpacing)
     if (maxLines != Int.MAX_VALUE) {
         this.maxLines = maxLines
         ellipsize = android.text.TextUtils.TruncateAt.END
@@ -92,12 +94,14 @@ internal fun Context.tideText(
     setLineSpacing(0f, lineSpacing)
 }
 
-internal fun Context.tideDisplay(value: CharSequence) = tideText(value, 34f, R.color.text_primary, 700, lineSpacing = 1.12f)
+internal fun Context.tideDisplay(value: CharSequence) = tideText(value, 32f, R.color.text_primary, 700, lineSpacing = 1.08f).apply {
+    ViewCompat.setAccessibilityHeading(this, true)
+}
 internal fun Context.tideTitle(value: CharSequence) = tideText(value, 22f, R.color.text_primary, 700, lineSpacing = 1.18f)
 internal fun Context.tideHeadline(value: CharSequence) = tideText(value, 17f, R.color.text_primary, 600, lineSpacing = 1.2f)
 internal fun Context.tideBody(value: CharSequence) = tideText(value, 15f, R.color.text_secondary, 400, lineSpacing = 1.35f)
 internal fun Context.tideMeta(value: CharSequence) = tideText(value, 13f, R.color.text_secondary, 500)
-internal fun Context.tideCaption(value: CharSequence) = tideText(value, 12f, R.color.text_secondary, 400)
+internal fun Context.tideCaption(value: CharSequence) = tideText(value, 13f, R.color.text_secondary, 400)
 
 internal fun Context.tideRounded(
     @ColorRes fill: Int,
@@ -123,13 +127,29 @@ internal fun Context.tideRipple(
     return RippleDrawable(ColorStateList.valueOf(tideColor(ripple)), content, mask)
 }
 
-internal fun Context.tideHeroBackground(radiusDp: Int = Tide.HERO_RADIUS): GradientDrawable =
-    GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(
-        tideColor(R.color.hero_start),
-        tideColor(R.color.hero_end),
+internal fun Context.tidePanel(radius: Int = Tide.CARD_RADIUS, interactive: Boolean = false): Drawable {
+    val panel = TideGlassPanelDrawable(
+        cornerRadiusPx = tideDp(radius).toFloat(),
+        topColor = tideColor(R.color.card_top),
+        bottomColor = tideColor(R.color.card_bottom),
+        edgeColor = tideColor(R.color.glass_stroke),
+        glintColor = tideColor(R.color.glass_highlight),
+        strokeWidthPx = tideDp(1).toFloat(),
+    )
+    if (!interactive) return panel
+    return RippleDrawable(ColorStateList.valueOf(tideColor(R.color.outline_ripple)), panel,
+        tideRounded(android.R.color.white, radius))
+}
+
+internal fun Context.tideHeroBackground(): Drawable {
+    val sea = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(
+        tideColor(R.color.hero_start), tideColor(R.color.hero_end),
     )).apply {
-        cornerRadius = tideDp(radiusDp).toFloat()
+        cornerRadius = tideDp(Tide.HERO_RADIUS).toFloat()
+        setStroke(tideDp(1), 0x29FFFFFF)
     }
+    return android.graphics.drawable.LayerDrawable(arrayOf(sea, getDrawable(R.drawable.sea_light)!!))
+}
 
 internal fun Context.tideIcon(
     @DrawableRes icon: Int,
@@ -138,13 +158,10 @@ internal fun Context.tideIcon(
 ): ImageView = ImageView(this).apply {
     setImageResource(icon)
     imageTintList = ColorStateList.valueOf(tideColor(tint))
-    scaleType = ImageView.ScaleType.CENTER_INSIDE
     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-    carryOn(viewPadding = sizeDp)
-}
-
-internal fun ImageView.carryOn(viewPadding: Int): ImageView = apply {
-    setPadding(context.tideDp(2), context.tideDp(2), context.tideDp(2), context.tideDp(2))
+    minimumWidth = tideDp(sizeDp)
+    minimumHeight = tideDp(sizeDp)
+    scaleType = ImageView.ScaleType.FIT_CENTER
 }
 
 internal fun Context.tideIconButton(
@@ -156,29 +173,19 @@ internal fun Context.tideIconButton(
     setImageResource(icon)
     imageTintList = ColorStateList.valueOf(tideColor(tint))
     contentDescription = description
-    background = tideRippleRes(R.color.surface_muted, 24, null, R.color.outline_ripple)
+    background = tidePanel(sizeDp / 2, interactive = true)
     setPadding(tideDp(12), tideDp(12), tideDp(12), tideDp(12))
     scaleType = ImageView.ScaleType.CENTER_INSIDE
     minimumWidth = tideDp(sizeDp)
     minimumHeight = tideDp(sizeDp)
 }
 
-internal fun Context.tideRippleRes(
-    @ColorRes fill: Int,
-    radiusDp: Int,
-    @ColorRes stroke: Int? = null,
-    @ColorRes ripple: Int = R.color.outline_ripple,
-): RippleDrawable = tideRipple(fill, radiusDp, stroke, ripple = ripple)
-
 internal fun Context.tideRippleOnly(
     radiusDp: Int,
     @ColorRes ripple: Int = R.color.outline_ripple,
 ): RippleDrawable {
-    fun mask() = GradientDrawable().apply {
-        setColor(android.graphics.Color.TRANSPARENT)
-        cornerRadius = tideDp(radiusDp).toFloat()
-    }
-    return RippleDrawable(ColorStateList.valueOf(tideColor(ripple)), mask(), mask())
+    return RippleDrawable(ColorStateList.valueOf(tideColor(ripple)), null,
+        tideRounded(android.R.color.white, radiusDp))
 }
 
 internal fun AppCompatButton.tideButtonSurface(primary: Boolean): AppCompatButton = apply {
@@ -354,7 +361,8 @@ internal class TidePage(context: Context, private val paddingTopDp: Int = 20) : 
         overScrollMode = View.OVER_SCROLL_NEVER
     }
     val column: TideColumn = TideColumn(context).apply {
-        setPadding(tideDp(Tide.GUTTER), tideDp(paddingTopDp), tideDp(Tide.GUTTER), tideDp(104))
+        val gutter = if (resources.configuration.screenWidthDp <= 320) Tide.COMPACT_GUTTER else Tide.GUTTER
+        setPadding(tideDp(gutter), tideDp(paddingTopDp), tideDp(gutter), tideDp(104))
     }
     private val scroller: FrameLayout = FrameLayout(context).apply {
         addView(column, FrameLayout.LayoutParams(
@@ -396,7 +404,7 @@ internal class TidePage(context: Context, private val paddingTopDp: Int = 20) : 
                     }
                 }
             }
-            if (headerShown) headerGlass?.scheduleRefresh(56)
+            if (headerShown) headerGlass?.scheduleRefresh()
         }
     }
 
@@ -405,23 +413,34 @@ internal class TidePage(context: Context, private val paddingTopDp: Int = 20) : 
         if (collapsedHeader != null) return
         val bar = FrameLayout(context).apply {
             clipToOutline = true
-            elevation = tideDp(4).toFloat()
+            background = context.tideRounded(R.color.surface, Tide.TASK_RADIUS)
+            isClickable = true
+            contentDescription = "$title，返回顶部"
+            setOnClickListener {
+                if (Tide.motionEnabled()) scroll.smoothScrollTo(0, 0) else scroll.scrollTo(0, 0)
+            }
+            elevation = tideDp(3).toFloat()
             alpha = 0f
             visibility = View.INVISIBLE
             translationY = -tideDp(10).toFloat()
         }
-        val glass = TideGlassView(context).apply { source = scroll }
+        val glass = TideGlassView(context).apply {
+            source = scroll
+            cornerRadiusDp = Tide.TASK_RADIUS
+        }
         bar.addView(glass, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        bar.addView(context.tideText(title, 16f, R.color.text_primary, 600), LayoutParams(
+        bar.addView(context.tideText(title, 16f, R.color.text_primary, 600).apply {
+            setPadding(tideDp(32), 0, tideDp(32), 0)
+        }, LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-            android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START,
-        ).apply { marginStart = tideDp(20) })
-        addView(bar, LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            tideDp(54),
-            android.view.Gravity.TOP,
+            android.view.Gravity.CENTER,
         ))
+        addView(bar, LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            tideDp(52),
+            android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL,
+        ).apply { setMargins(tideDp(18), tideDp(6), tideDp(18), 0) })
         collapsedHeader = bar
         headerGlass = glass
     }

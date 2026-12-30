@@ -350,6 +350,8 @@ class MainActivity : AppCompatActivity() {
     private fun bindViews() {
         rootView = findViewById(R.id.root)
         webContainer = findViewById(R.id.web_container)
+        webContainer.background = tideOutlineBackground(20)
+        webContainer.clipToOutline = true
         setupPanel = findViewById(R.id.setup_panel)
         webView = findViewById(R.id.web_view)
         serverUrlInput = findViewById(R.id.server_url_input)
@@ -420,18 +422,32 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateNavigationLayout(widthDp: Int) {
         sideNavigation = widthDp >= 600
+        for (id in listOf(R.id.setup_column, R.id.error_column)) {
+            val column = findViewById<View>(id)
+            val available = if (id == R.id.error_column) widthDp - 144 else widthDp
+            column.layoutParams = column.layoutParams.apply { width = if (available >= 480) dp(480) else -1 }
+        }
         bottomNav.setVertical(sideNavigation)
         bottomNav.layoutParams = if (sideNavigation) {
-            FrameLayout.LayoutParams(dp(86), -2, Gravity.LEFT or Gravity.CENTER_VERTICAL)
+            FrameLayout.LayoutParams(dp(86), -2, Gravity.START or Gravity.CENTER_VERTICAL).apply {
+                marginStart = dp(12)
+            }
         } else {
-            FrameLayout.LayoutParams(-1, dp(64), Gravity.BOTTOM)
+            val gutter = if (widthDp <= 320) Tide.COMPACT_GUTTER else Tide.GUTTER
+            val dockWidth = minOf(widthDp - gutter * 2, Tide.MAX_DOCK_WIDTH_DP).coerceAtLeast(200)
+            FrameLayout.LayoutParams(dp(dockWidth), dp(Tide.DOCK_HEIGHT), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                bottomMargin = dp(Tide.DOCK_GAP)
+            }
         }
-        val contentInset = if (sideNavigation) dp(94) else 0
+        val contentInset = if (sideNavigation) dp(104) else 0
         for (panel in listOf(webContainer, workbenchPanel, settingsPanel, connectionPanel)) {
             val params = panel.layoutParams as FrameLayout.LayoutParams
-            params.leftMargin = contentInset
+            params.marginStart = contentInset
             panel.layoutParams = params
         }
+        bottomNav.setBackdropSource(listOf(workbenchPanel, settingsPanel, connectionPanel).firstOrNull {
+            it.visibility == View.VISIBLE
+        })
         updateSessionNavigation()
     }
 
@@ -441,7 +457,7 @@ class MainActivity : AppCompatActivity() {
         if (currentTab != GatewayTab.SESSION) return
         bottomNav.visibility = if (keyboardVisible && !sideNavigation) View.GONE else View.VISIBLE
         val params = webContainer.layoutParams as FrameLayout.LayoutParams
-        val margin = if (keyboardVisible || sideNavigation) 0 else dp(68)
+        val margin = if (keyboardVisible || sideNavigation) 0 else dp(Tide.DOCK_HEIGHT + Tide.DOCK_GAP * 2)
         if (params.bottomMargin != margin) {
             params.bottomMargin = margin
             webContainer.layoutParams = params
@@ -672,7 +688,13 @@ class MainActivity : AppCompatActivity() {
         pageProblemUrl = null
         renderWebProblem(null)
         showWebPanel()
-        if (pair) webView.loadUrl("$base$LOGIN_PATH") else webView.reload()
+        if (pair) {
+            webView.loadUrl("$base$LOGIN_PATH")
+            return
+        }
+        GatewayPrefs.cookieHeader(this)?.let { restoreWebViewCookie(base, it) }
+        if (webView.url?.toHttpUrlOrNull()?.encodedPath == LOGIN_PATH) webView.loadUrl("$base/")
+        else webView.reload()
     }
 
     private fun handleSessionIntent(intent: Intent?) {
@@ -734,6 +756,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         CookieManager.getInstance().flush()
+        lastRouteSyncAtMs = 0L
         GatewayPrefs.setLastSeq(this, -1L)
         refreshToolbar()
         if (GatewayPrefs.notificationsEnabled(this)) ensureNotificationService(force = true)
@@ -756,7 +779,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun syncRoutes(base: String, force: Boolean) {
         val now = android.os.SystemClock.elapsedRealtime()
-        if (!force && now - lastRouteSyncAtMs < 20_000L) return
+        if (!force && lastRouteSyncAtMs != 0L && now - lastRouteSyncAtMs < 20_000L) return
         if (connectionPanel.visibility == View.VISIBLE) return
         lastRouteSyncAtMs = now
         addresses.refresh(base, silent = true)
@@ -910,7 +933,10 @@ class MainActivity : AppCompatActivity() {
         }
         val path = Uri.parse(raw).path
         val target = if (path == PAIR_PATH || path == LOGIN_PATH) raw else "$base/"
-        connectToGateway(base, target)
+        val origin = serverBaseUrl
+        if (path != PAIR_PATH && origin != null && origin != base && addresses.knownRoute(origin, base)) {
+            addresses.pick(base, ::showSetupError) { connectToGateway(base, "$base/") }
+        } else connectToGateway(base, target)
     }
 
     private fun handleScannedText(raw: String) {
@@ -955,6 +981,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchServer(base: String) {
         if (base == serverBaseUrl) return
+        addresses.stop()
+        lastRouteSyncAtMs = 0L
         NotificationService.stop(this)
         GatewayPrefs.setLastSeq(this, -1L)
         GatewayPrefs.setNotificationStatus(this, NotificationService.STATUS_DISABLED)

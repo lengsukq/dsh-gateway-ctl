@@ -22,6 +22,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.createBitmap
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -33,7 +34,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
- * Keeps the notification SSE stream alive independently of the WebView.
+ * Keeps each enabled gateway's SSE stream alive independently of the WebView.
  * The WebView session supplies the gateway cookie; it is never written to logs.
  */
 class NotificationService : Service() {
@@ -45,6 +46,7 @@ class NotificationService : Service() {
         const val EXTRA_STATUS = "status"
         const val EXTRA_MESSAGE = "message"
         const val EXTRA_SESSION_ID = "session_id"
+        const val EXTRA_DEVICE_ID = "device_id"
 
         const val STATUS_CONNECTING = "connecting"
         const val STATUS_CONNECTED = "connected"
@@ -56,41 +58,46 @@ class NotificationService : Service() {
         private const val TAG = "DshNotificationService"
         private const val ACTION_START = "io.github.lengsukq.dshgateway.NOTIFICATION_START"
         private const val ACTION_RESTART = "io.github.lengsukq.dshgateway.NOTIFICATION_RESTART"
-        private const val ACTION_STOP = "io.github.lengsukq.dshgateway.NOTIFICATION_STOP"
         private const val FOREGROUND_ID = 1001
         private const val SNAPSHOT_TIMEOUT_SECONDS = 20L
         private const val CONNECT_TIMEOUT_SECONDS = 15L
 
-        fun start(context: Context) {
-            ContextCompat.startForegroundService(
-                context,
-                Intent(context, NotificationService::class.java).setAction(ACTION_START),
-            )
-        }
+        private fun targets(context: Context, restartId: String?) = GatewayPrefs.devices(context)
+            .filter { device ->
+                GatewayPrefs.notificationsEnabled(context, device.id) &&
+                    (device.id == restartId || when (GatewayPrefs.notificationStatus(context, device.id)) {
+                        STATUS_AUTH_REQUIRED, STATUS_UNSUPPORTED -> false
+                        else -> true
+                    })
+            }
+            .associate { it.id to it.base }
 
-        fun restart(context: Context) {
-            ContextCompat.startForegroundService(
-                context,
-                Intent(context, NotificationService::class.java).setAction(ACTION_RESTART),
-            )
+        fun start(context: Context) = sync(context, null)
+
+        fun restart(context: Context, deviceId: String? = GatewayPrefs.activeId(context)) = sync(context, deviceId)
+
+        private fun sync(context: Context, restartId: String?) {
+            if (targets(context, restartId).isEmpty()) return stop(context)
+            val action = if (restartId == null) ACTION_START else ACTION_RESTART
+            val intent = Intent(context, NotificationService::class.java).setAction(action)
+                .putExtra(EXTRA_DEVICE_ID, restartId)
+            ContextCompat.startForegroundService(context, intent)
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, NotificationService::class.java).setAction(ACTION_STOP))
+            context.stopService(Intent(context, NotificationService::class.java))
         }
     }
 
     private val handler = Handler(Looper.getMainLooper())
-    private val reconnectPolicy = ReconnectPolicy()
-    private var generation = 0L
-    private var stopped = false
-    private var eventSource: EventSource? = null
-    private var snapshotCall: Call? = null
-    private var retryRunnable: Runnable? = null
-    private var status = STATUS_DISABLED
+    private val connections = NotificationConnections()
+    private var lastStartId = 0
+    private var foregroundText: String? = null
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            // Never forward a manually supplied gateway cookie to a redirect target.
+            .followRedirects(false)
             .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .build()
@@ -101,90 +108,71 @@ class NotificationService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        status = GatewayPrefs.notificationStatus(this)
         createNotificationChannels()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
-                stopSelf()
-                return START_NOT_STICKY
-            }
-            ACTION_RESTART -> {
-                ensureForeground("正在重新连接…")
-                reconnectPolicy.reset()
-                startFreshConnection()
-                return START_STICKY
-            }
+        lastStartId = startId
+        if (foregroundText == null) ensureForeground("正在连接…")
+        val restartId = intent?.takeIf { it.action == ACTION_RESTART }?.getStringExtra(EXTRA_DEVICE_ID)
+        val targets = targets(this, restartId)
+        // Long-lived SSE calls must not exhaust OkHttp's default per-host queue.
+        httpClient.dispatcher.apply {
+            maxRequests = maxOf(maxRequests, targets.size)
+            maxRequestsPerHost = maxOf(maxRequestsPerHost, targets.size)
         }
-        if (connectionActive()) {
-            ensureForeground(foregroundText())
-        } else {
-            ensureForeground("正在连接…")
-            startFreshConnection()
-        }
-        return START_STICKY
+        connections.reconcile(targets, restartId).forEach(::connect)
+        updateForeground()
+        return if (connections.size == 0) START_NOT_STICKY else START_STICKY
     }
 
     override fun onDestroy() {
-        stopped = true
-        generation += 1
-        cancelCurrentConnection()
+        connections.reconcile(emptyMap())
         handler.removeCallbacksAndMessages(null)
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
 
-    private fun connectionActive(): Boolean =
-        eventSource != null || snapshotCall != null || retryRunnable != null
+    private fun isCurrent(connection: NotificationConnection): Boolean =
+        connections.isCurrent(connection) && GatewayPrefs.notificationsEnabled(this, connection.deviceId) &&
+            GatewayPrefs.serverBaseUrl(this, connection.deviceId) == connection.base
 
-    private fun startFreshConnection() {
-        if (stopped) return
-        cancelCurrentConnection()
-        generation += 1
-        val token = generation
-        val baseUrl = GatewayPrefs.serverBaseUrl(this)
-        val cookie = GatewayPrefs.cookieHeader(this)
-        if (baseUrl.isNullOrBlank() || cookie.isNullOrBlank()) {
-            setStatus(STATUS_AUTH_REQUIRED, "请先在 App 内登录网关")
-            stopSelf()
+    private fun connect(connection: NotificationConnection) {
+        val cookie = GatewayPrefs.cookieHeader(this, connection.deviceId)
+        if (cookie.isNullOrBlank() || cookie.any { it != '\t' && it !in ' '..'~' }) {
+            fail(connection, STATUS_AUTH_REQUIRED, "请先在 App 内登录网关")
             return
         }
-        if (GatewayPrefs.lastSeq(this) < 0) {
-            fetchSnapshot(token, baseUrl, cookie)
-        } else {
-            openEventStream(token, baseUrl, cookie, GatewayPrefs.lastSeq(this))
+        if (connection.base.toHttpUrlOrNull() == null) {
+            fail(connection, STATUS_UNSUPPORTED, "网关地址无效，请重新设置地址")
+            return
         }
+        setStatus(connection, STATUS_CONNECTING)
+        val seq = GatewayPrefs.lastSeq(this, connection.deviceId)
+        if (seq < 0) fetchSnapshot(connection, cookie) else openEventStream(connection, cookie, seq)
     }
 
-    private fun cancelCurrentConnection() {
-        eventSource?.cancel()
-        eventSource = null
-        snapshotCall?.cancel()
-        snapshotCall = null
-        retryRunnable?.let { handler.removeCallbacks(it) }
-        retryRunnable = null
+    private fun retry(connection: NotificationConnection) {
+        if (!isCurrent(connection)) return
+        connections.retry(connection)?.let(::connect)
+        updateForeground()
     }
 
-    private fun fetchSnapshot(token: Long, baseUrl: String, cookie: String) {
-        setStatus(STATUS_CONNECTING)
-        val url = "${baseUrl.trimEnd('/')}/__gw/notify/snapshot"
+    private fun fetchSnapshot(connection: NotificationConnection, cookie: String) {
+        val url = "${connection.base.trimEnd('/')}/__gw/notify/snapshot"
         val request = Request.Builder()
             .url(url)
             .header("Cookie", cookie)
             .header("Accept", "application/json")
             .build()
         val call = snapshotClient.newCall(request)
-        snapshotCall = call
+        connection.cancel = call::cancel
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 handler.post {
-                    if (token != generation) return@post
-                    snapshotCall = null
-                    scheduleReconnect("无法连接网关")
+                    if (isCurrent(connection)) scheduleReconnect(connection, "无法连接网关")
                 }
             }
 
@@ -196,38 +184,28 @@ class NotificationService : Service() {
                     null
                 }
                 handler.post {
-                    if (token != generation) return@post
-                    snapshotCall = null
+                    if (!isCurrent(connection)) return@post
                     val code = response.code
-                    if (code == 401 || code == 403) {
-                        failForAuth()
-                        return@post
-                    }
-                    if (code == 404) {
-                        failUnsupported()
-                        return@post
-                    }
+                    if (code !in 200..299) return@post httpFailure(connection, code)
                     val latestSeq = try {
                         body?.let { JSONObject(it).optLong("latestSeq", -1L) } ?: -1L
                     } catch (error: Exception) {
                         Log.w(TAG, "snapshot was not valid JSON", error)
                         -1L
                     }
-                    if (code !in 200..299 || latestSeq < 0) {
-                        scheduleReconnect("网关响应异常")
+                    if (latestSeq < 0) {
+                        scheduleReconnect(connection, "网关响应异常")
                         return@post
                     }
-                    GatewayPrefs.setLastSeq(this@NotificationService, latestSeq)
-                    reconnectPolicy.reset()
-                    openEventStream(token, baseUrl, cookie, latestSeq)
+                    GatewayPrefs.setLastSeq(this@NotificationService, latestSeq, connection.deviceId)
+                    openEventStream(connection, cookie, latestSeq)
                 }
             }
         })
     }
 
-    private fun openEventStream(token: Long, baseUrl: String, cookie: String, afterSeq: Long) {
-        setStatus(STATUS_CONNECTING)
-        val url = "${baseUrl.trimEnd('/')}/__gw/notify/stream?after=$afterSeq"
+    private fun openEventStream(connection: NotificationConnection, cookie: String, afterSeq: Long) {
+        val url = "${connection.base.trimEnd('/')}/__gw/notify/stream?after=$afterSeq"
         val request = Request.Builder()
             .url(url)
             .header("Cookie", cookie)
@@ -236,25 +214,23 @@ class NotificationService : Service() {
         val listener = object : EventSourceListener() {
             override fun onOpen(eventSource: EventSource, response: Response) {
                 handler.post {
-                    if (token != generation) return@post
-                    reconnectPolicy.reset()
-                    setStatus(STATUS_CONNECTED)
-                    ensureForeground("已连接 · 点按查看")
+                    if (!isCurrent(connection)) return@post
+                    connection.backoff.reset()
+                    connection.connected = true
+                    setStatus(connection, STATUS_CONNECTED)
+                    updateForeground()
                 }
             }
 
             override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
                 handler.post {
-                    if (token != generation) return@post
-                    handleEvent(type, data)
+                    if (isCurrent(connection)) handleEvent(connection, type, data)
                 }
             }
 
             override fun onClosed(eventSource: EventSource) {
                 handler.post {
-                    if (token != generation) return@post
-                    eventSourceFieldClear(eventSource)
-                    scheduleReconnect("连接已关闭")
+                    if (isCurrent(connection)) scheduleReconnect(connection, "连接已关闭")
                 }
             }
 
@@ -262,31 +238,20 @@ class NotificationService : Service() {
                 val code = response?.code
                 response?.close()
                 handler.post {
-                    if (token != generation) return@post
-                    eventSourceFieldClear(eventSource)
-                    when (code) {
-                        401, 403 -> failForAuth()
-                        404 -> failUnsupported()
-                        else -> scheduleReconnect(
-                            if (code == null) "连接失败" else "连接异常 (HTTP $code)",
-                        )
-                    }
+                    if (isCurrent(connection)) httpFailure(connection, code)
                 }
             }
         }
-        eventSource = EventSources.createFactory(httpClient).newEventSource(request, listener)
+        val stream = EventSources.createFactory(httpClient).newEventSource(request, listener)
+        connection.cancel = stream::cancel
     }
 
-    private fun eventSourceFieldClear(source: EventSource) {
-        if (eventSource === source) eventSource = null
-    }
-
-    private fun handleEvent(type: String?, data: String) {
+    private fun handleEvent(connection: NotificationConnection, type: String?, data: String) {
         when (type) {
             "resync" -> {
                 Log.i(TAG, "notification cursor is too old; requesting a fresh snapshot")
-                GatewayPrefs.setLastSeq(this, -1L)
-                startFreshConnection()
+                GatewayPrefs.setLastSeq(this, -1L, connection.deviceId)
+                retry(connection)
             }
             "notification" -> {
                 val event = NotificationEventParser.parse(data)
@@ -294,53 +259,57 @@ class NotificationService : Service() {
                     Log.w(TAG, "ignored invalid notification event")
                     return
                 }
-                if (event.seq <= GatewayPrefs.lastSeq(this)) return
-                GatewayPrefs.setLastSeq(this, event.seq)
-                postEventNotification(event)
+                if (event.seq <= GatewayPrefs.lastSeq(this, connection.deviceId)) return
+                val device = GatewayPrefs.devices(this).firstOrNull { it.id == connection.deviceId } ?: return
+                GatewayPrefs.setLastSeq(this, event.seq, device.id)
+                postEventNotification(device, event)
             }
             else -> Unit
         }
     }
 
-    private fun scheduleReconnect(reason: String) {
-        if (stopped || retryRunnable != null) return
-        val delay = reconnectPolicy.nextDelayMillis()
-        setStatus(STATUS_RECONNECTING, "$reason，${(delay / 1000).coerceAtLeast(1)} 秒后重试")
-        ensureForeground("重连中…")
-        val runnable = Runnable {
-            retryRunnable = null
-            if (!stopped) startFreshConnection()
-        }
-        retryRunnable = runnable
+    private fun scheduleReconnect(connection: NotificationConnection, reason: String) {
+        val waiting = connections.retry(connection) ?: return
+        val delay = waiting.backoff.nextDelayMillis()
+        setStatus(waiting, STATUS_RECONNECTING, "$reason，${(delay / 1000).coerceAtLeast(1)} 秒后重试")
+        updateForeground()
+        val runnable = Runnable { retry(waiting) }
+        waiting.cancel = { handler.removeCallbacks(runnable) }
         handler.postDelayed(runnable, delay)
     }
 
-    private fun failForAuth() {
-        setStatus(STATUS_AUTH_REQUIRED, "登录已失效，请在 App 内重新登录")
-        stopSelf()
+    private fun httpFailure(connection: NotificationConnection, code: Int?) {
+        when (code) {
+            401, 403 -> fail(connection, STATUS_AUTH_REQUIRED, "登录已失效，请在 App 内重新登录")
+            404 -> fail(connection, STATUS_UNSUPPORTED, "网关不支持通知接口，请升级网关插件")
+            else -> scheduleReconnect(connection, if (code == null) "连接失败" else "连接异常 (HTTP $code)")
+        }
     }
 
-    private fun failUnsupported() {
-        setStatus(STATUS_UNSUPPORTED, "网关不支持通知接口，请升级网关插件")
-        stopSelf()
+    private fun fail(connection: NotificationConnection, status: String, message: String) {
+        connections.remove(connection)
+        setStatus(connection, status, message)
+        updateForeground()
     }
 
-    private fun setStatus(next: String, message: String? = null) {
-        status = next
-        GatewayPrefs.setNotificationStatus(this, next)
+    private fun setStatus(connection: NotificationConnection, next: String, message: String? = null) {
+        GatewayPrefs.setNotificationStatus(this, next, connection.deviceId)
         val intent = Intent(STATUS_ACTION).setPackage(packageName)
+            .putExtra(EXTRA_DEVICE_ID, connection.deviceId)
             .putExtra(EXTRA_STATUS, next)
         if (message != null) intent.putExtra(EXTRA_MESSAGE, message)
         sendBroadcast(intent)
     }
 
-    private fun foregroundText(): String = when (status) {
-        STATUS_CONNECTED -> "已连接 · 点按查看"
-        STATUS_RECONNECTING -> "重连中…"
-        STATUS_CONNECTING -> "正在连接…"
-        STATUS_AUTH_REQUIRED -> "登录已失效"
-        STATUS_UNSUPPORTED -> "网关未升级"
-        else -> "正在连接…"
+    private fun updateForeground() {
+        if (connections.size == 0) {
+            stopSelf(lastStartId)
+            return
+        }
+        val connected = connections.connectedCount
+        val pending = connections.size - connected
+        val text = if (pending == 0) "已连接 $connected 台设备 · 点按查看" else "已连接 $connected 台 · $pending 台连接中"
+        if (text != foregroundText) ensureForeground(text)
     }
 
     private fun ensureForeground(text: String) {
@@ -351,6 +320,7 @@ class NotificationService : Service() {
             0
         }
         ServiceCompat.startForeground(this, FOREGROUND_ID, notification, type)
+        foregroundText = text
     }
 
     private fun buildForegroundNotification(text: String): Notification {
@@ -365,12 +335,13 @@ class NotificationService : Service() {
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .setContentIntent(activityIntent(null, 0))
+            .setContentIntent(activityIntent())
             .build()
     }
 
-    private fun postEventNotification(event: NotificationEvent) {
-        val contentIntent = activityIntent(event.sessionId, event.seq.toInt())
+    private fun postEventNotification(device: GatewayDevice, event: NotificationEvent) {
+        val key = notificationKey(device.id, event.sessionId, event.seq)
+        val contentIntent = activityIntent(key, device.id, event.sessionId)
         val publicVersion = NotificationCompat.Builder(this, event.channelId)
             .setSmallIcon(R.drawable.ic_stat_dsh)
             .setContentTitle("DSH 有新的会话提醒")
@@ -380,7 +351,7 @@ class NotificationService : Service() {
             .setSmallIcon(R.drawable.ic_stat_dsh)
             .setLargeIcon(whaleLargeIcon())
             .setColor(ContextCompat.getColor(this, R.color.brand))
-            .setContentTitle(event.notificationTitle)
+            .setContentTitle("${device.name} · ${event.notificationTitle}")
             .setContentText(event.notificationBody)
             .setStyle(
                 NotificationCompat.BigTextStyle()
@@ -401,7 +372,7 @@ class NotificationService : Service() {
             .build()
         try {
             NotificationManagerCompat.from(this)
-                .notify(event.sessionId, event.seq.toInt(), notification)
+                .notify(key, event.seq.toInt(), notification)
         } catch (error: SecurityException) {
             Log.w(TAG, "notification could not be shown", error)
         }
@@ -416,14 +387,16 @@ class NotificationService : Service() {
         return bitmap
     }
 
-    private fun activityIntent(sessionId: String?, requestCode: Int): PendingIntent {
+    private fun activityIntent(key: String? = null, deviceId: String? = null, sessionId: String? = null): PendingIntent {
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            action = key
+            if (deviceId != null) putExtra(EXTRA_DEVICE_ID, deviceId)
             if (sessionId != null) putExtra(EXTRA_SESSION_ID, sessionId)
         }
         return PendingIntent.getActivity(
             this,
-            requestCode,
+            0,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )

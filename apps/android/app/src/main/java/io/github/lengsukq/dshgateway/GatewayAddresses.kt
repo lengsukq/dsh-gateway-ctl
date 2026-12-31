@@ -4,7 +4,6 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.webkit.CookieManager
 import androidx.core.content.edit
 import okhttp3.*
 import org.json.JSONArray
@@ -12,6 +11,8 @@ import org.json.JSONObject
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
+
+internal const val LATEST_ROUTES_KEY = "__latest_routes__"
 
 internal fun parseAddresses(json: String): Map<String, String> {
     val root = JSONObject(json)
@@ -53,7 +54,7 @@ internal class GatewayAddresses(private val context: Context, private val panel:
         get() = cache.getBoolean(KEY_AUTOMATIC, false)
         set(value) { cache.edit().putBoolean(KEY_AUTOMATIC, value).apply() }
 
-    private val cache = context.getSharedPreferences("gateway_addresses", Context.MODE_PRIVATE)
+    private val cache get() = GatewayPrefs.addresses(context)
     private val main = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder().followRedirects(false).callTimeout(5, TimeUnit.SECONDS)
         .dispatcher(Dispatcher().apply { maxRequests = 6 }).build()
@@ -81,11 +82,14 @@ internal class GatewayAddresses(private val context: Context, private val panel:
         result: (Int, String, Long) -> Unit,
     ) {
         val token = generation
+        val deviceId = GatewayPrefs.activeId(context)
         val start = SystemClock.elapsedRealtime()
         client.newCall(request).enqueue(object : Callback {
             private fun deliver(code: Int, body: String = "") {
                 val elapsed = SystemClock.elapsedRealtime() - start
-                main.post { if (token == generation) result(code, body, elapsed) }
+                main.post {
+                    if (token == generation && deviceId == GatewayPrefs.activeId(context)) result(code, body, elapsed)
+                }
             }
             override fun onFailure(call: Call, e: IOException) = deliver(if (e is InterruptedIOException) -1 else 0)
             override fun onResponse(call: Call, response: Response) {
@@ -96,21 +100,16 @@ internal class GatewayAddresses(private val context: Context, private val panel:
         })
     }
 
-    private fun credentialFor(base: String): String {
-        val fromWeb = GatewayUrl.filterGatewayCookieHeader(CookieManager.getInstance().getCookie("$base/"))
-        if (fromWeb.isNotBlank()) return fromWeb
-        return GatewayPrefs.savedLogin(context, base).orEmpty()
-    }
-
     fun refresh(base: String, silent: Boolean = false) {
         stop()
+        if (base != GatewayPrefs.serverBaseUrl(context)) return
         current = base
         latency.clear()
         if (!silent) panel.showMessage("")
         val saved = cache.getString("verified:$base", null) ?: cache.getString(base, null)
-            ?: cache.getString(KEY_LATEST_ROUTES, null)
+            ?: cache.getString(LATEST_ROUTES_KEY, null)
         display(saved?.let { runCatching { parseAddresses(it) }.getOrNull() }.orEmpty())
-        val cookie = credentialFor(base)
+        val cookie = GatewayPrefs.savedLogin(context, base).orEmpty()
         if (cookie.isBlank()) {
             if (!silent) panel.showMessage("登录后可同步电脑端的备用地址")
             chooseRoute(silent)
@@ -146,7 +145,7 @@ internal class GatewayAddresses(private val context: Context, private val panel:
     private fun saveRoutesFor(base: String, rawJson: String) {
         cache.edit {
             putString("verified:$base", rawJson)
-            putString(KEY_LATEST_ROUTES, rawJson)
+            putString(LATEST_ROUTES_KEY, rawJson)
         }
     }
 
@@ -288,6 +287,5 @@ internal class GatewayAddresses(private val context: Context, private val panel:
 
     private companion object {
         const val KEY_AUTOMATIC = "automatic"
-        const val KEY_LATEST_ROUTES = "__latest_routes__"
     }
 }

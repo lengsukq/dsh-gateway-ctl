@@ -6,6 +6,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
+import androidx.core.content.edit
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -29,8 +30,159 @@ object GatewayPrefs {
     private const val KEYSTORE = "AndroidKeyStore"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
 
-    private fun prefs(context: Context): SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    const val WORKBENCH_CACHE = "gateway_workbench_cache"
+    private const val REGISTRY = "device_registry"
+    private const val ADDRESSES = "gateway_addresses"
+    private var state: GatewayRegistry? = null
+
+    fun workbenchCacheKey(id: String) = "device:$id"
+
+    private fun Context.store(name: String) = applicationContext.getSharedPreferences(name, Context.MODE_PRIVATE)
+
+    private fun save(context: Context, next: GatewayRegistry) {
+        context.store(PREFS_NAME).edit { putString(REGISTRY, next.encode()) }
+        state = next
+    }
+
+    @Synchronized
+    private fun registry(context: Context): GatewayRegistry {
+        state?.let { return it }
+        val raw = context.store(PREFS_NAME).getString(REGISTRY, null)
+        val loaded = raw?.let { GatewayRegistry.decode(it) } ?: migrate(context)
+        // An abandoned WebView cannot complete login after process death.
+        loaded.pending?.let { erase(context, it.id) }
+        val ready = loaded.copy(pending = null)
+        if (ready != loaded) save(context, ready) else state = ready
+        return ready
+    }
+
+    private fun migrate(context: Context): GatewayRegistry {
+        val old = context.store(PREFS_NAME)
+        val base = old.getString(KEY_SERVER, null)?.let(GatewayUrl::normalizeBase)
+        if (base == null) {
+            context.store(WORKBENCH_CACHE).edit { clear() }
+            context.store(ADDRESSES).edit { clear() }
+            return GatewayRegistry().also { save(context, it) }
+        }
+        val next = GatewayRegistry().begin(base).finish()
+        val id = checkNotNull(next.selected)
+        val ids = old.all.filterKeys { it.startsWith(PREFIX_GATEWAY_ID) }
+            .mapKeys { it.key.removePrefix(PREFIX_GATEWAY_ID) }.mapValues { it.value.toString() }
+        val origins = legacyBases(base, ids)
+        val keys = mutableSetOf(KEY_NOTIFICATIONS, KEY_LAST_SEQ, KEY_STATUS, KEY_COOKIE_SEALED, KEY_NOTIFICATION_INVITATION)
+        for (origin in origins) {
+            keys.add("$PREFIX_LOGIN$origin")
+            keys.add("$PREFIX_GATEWAY_ID$origin")
+        }
+        ids[base]?.let { keys.add("$PREFIX_GATEWAY_CRED$it") }
+        // Copy sealed values unchanged; unknown legacy logins remain quarantined in the old store.
+        context.store("$PREFS_NAME:$id").edit {
+            old.all.filterKeys { it in keys && it != KEY_COOKIE_SEALED }.forEach { (key, value) ->
+                when (value) {
+                    is String -> putString(key, value)
+                    is Boolean -> putBoolean(key, value)
+                    is Long -> putLong(key, value)
+                }
+            }
+            old.getString(KEY_COOKIE_SEALED, null)?.let { putString("$PREFIX_LOGIN$base", it) }
+        }
+        val routes = context.store(ADDRESSES)
+        context.store("$ADDRESSES:$id").edit {
+            putBoolean("automatic", routes.getBoolean("automatic", false))
+            for (origin in origins) {
+                putString("verified:$origin", routes.getString("verified:$origin", null))
+                putString(origin, routes.getString(origin, null))
+            }
+        }
+        val cache = context.store(WORKBENCH_CACHE)
+        val workbench = cache.getString(base, null)
+        cache.edit {
+            clear()
+            putString(workbenchCacheKey(id), workbench)
+        }
+        old.edit {
+            keys.forEach { remove(it) }
+            remove(KEY_SERVER)
+            putString(REGISTRY, next.encode())
+        }
+        routes.edit { clear() }
+        return next
+    }
+
+    private fun prefs(context: Context, deviceId: String? = null): SharedPreferences? =
+        registry(context).lookup(deviceId)?.let { context.store("$PREFS_NAME:${it.id}") }
+
+    internal fun addresses(context: Context): SharedPreferences = context.store("$ADDRESSES:${activeId(context)}")
+
+    fun devices(context: Context): List<GatewayDevice> = registry(context).devices
+    fun activeId(context: Context): String? = registry(context).active?.id
+    fun isAdding(context: Context): Boolean = registry(context).pending != null
+
+    fun bases(context: Context, id: String): Set<String> {
+        val base = serverBaseUrl(context, id) ?: return emptySet()
+        val keys = prefs(context, id)?.all?.keys.orEmpty()
+        val routeStore = context.store("$ADDRESSES:$id")
+        return buildSet {
+            add(base)
+            for (key in keys) {
+                if (key.startsWith(PREFIX_LOGIN)) add(key.removePrefix(PREFIX_LOGIN))
+                if (key.startsWith(PREFIX_GATEWAY_ID)) add(key.removePrefix(PREFIX_GATEWAY_ID))
+            }
+            for (key in routeStore.all.keys) {
+                when {
+                    key.startsWith("verified:") -> add(key.removePrefix("verified:"))
+                    key.startsWith("http://") || key.startsWith("https://") -> add(key)
+                }
+            }
+            routeStore.getString(LATEST_ROUTES_KEY, null)?.let { routes ->
+                runCatching { parseAddresses(routes).keys }.getOrNull()?.let { addAll(it) }
+            }
+        }
+    }
+
+    @Synchronized
+    fun select(context: Context, id: String): Boolean {
+        val current = registry(context)
+        val next = current.select(id) ?: return false
+        current.pending?.let { erase(context, it.id) }
+        save(context, next)
+        return true
+    }
+
+    @Synchronized
+    fun rename(context: Context, id: String, name: String) {
+        val current = registry(context)
+        val device = current.lookup(id) ?: return
+        val label = name.trim().take(40).ifBlank { device.base.substringAfter("://") }
+        save(context, current.replace(device.copy(name = label)))
+    }
+
+    private fun erase(context: Context, id: String) {
+        context.store("$PREFS_NAME:$id").edit { clear() }
+        context.store("$ADDRESSES:$id").edit { clear() }
+        context.store(WORKBENCH_CACHE).edit { remove(workbenchCacheKey(id)) }
+        context.store("workbench_layout").edit { remove("filter:$id") }
+    }
+
+    @Synchronized
+    fun remove(context: Context, id: String) {
+        val current = registry(context)
+        if (current.lookup(id) == null) return
+        erase(context, id)
+        save(context, current.remove(id))
+    }
+
+    @Synchronized
+    fun beginAdd(context: Context, base: String) {
+        val normalized = requireNotNull(GatewayUrl.normalizeBase(base))
+        cancelAdd(context)
+        save(context, registry(context).begin(normalized))
+    }
+
+    @Synchronized
+    fun cancelAdd(context: Context) {
+        registry(context).pending?.let { remove(context, it.id) }
+    }
 
     private fun secretKey(): SecretKey {
         val store = KeyStore.getInstance(KEYSTORE).apply { load(null) }
@@ -76,75 +228,74 @@ object GatewayPrefs {
         }
     }
 
-    fun serverBaseUrl(context: Context): String? =
-        prefs(context).getString(KEY_SERVER, null)?.takeIf { it.isNotBlank() }
+    fun serverBaseUrl(context: Context, deviceId: String? = null): String? = registry(context).lookup(deviceId)?.base
 
+    @Synchronized
     fun setServerBaseUrl(context: Context, value: String?) {
-        val old = serverBaseUrl(context)
-        if (old == value) return
-        val store = prefs(context)
-        store.edit().apply {
-            if (old != null) {
-                val current = store.getString(KEY_COOKIE_SEALED, null)
-                if (!current.isNullOrBlank()) putString("$PREFIX_LOGIN$old", current)
-            }
-            val next = if (value != null) store.getString("$PREFIX_LOGIN$value", null) else null
-            if (!next.isNullOrBlank()) putString(KEY_COOKIE_SEALED, next)
-            else remove(KEY_COOKIE_SEALED)
-            if (value == null) remove(KEY_SERVER) else putString(KEY_SERVER, value)
-        }.apply()
+        val current = registry(context)
+        val active = current.active
+        if (value == null) {
+            if (current.pending != null) cancelAdd(context) else save(context, current.copy(selected = null))
+            return
+        }
+        if (active == null) return beginAdd(context, value)
+        val base = GatewayUrl.normalizeBase(value) ?: return
+        if (active.base == base) return
+        save(context, current.replace(active.copy(base = base)))
     }
 
-    fun notificationsEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_NOTIFICATIONS, false)
+    fun notificationsEnabled(context: Context, deviceId: String? = null): Boolean =
+        prefs(context, deviceId)?.getBoolean(KEY_NOTIFICATIONS, false) == true
 
-    fun setNotificationsEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_NOTIFICATIONS, enabled).apply()
+    @Synchronized
+    fun setNotificationsEnabled(context: Context, enabled: Boolean, deviceId: String? = null) {
+        prefs(context, deviceId)?.edit { putBoolean(KEY_NOTIFICATIONS, enabled) }
     }
 
     fun hasSeenNotificationInvitation(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_NOTIFICATION_INVITATION, false)
+        prefs(context)?.getBoolean(KEY_NOTIFICATION_INVITATION, false) == true
 
     fun markNotificationInvitationSeen(context: Context) {
-        prefs(context).edit().putBoolean(KEY_NOTIFICATION_INVITATION, true).apply()
+        prefs(context)?.edit { putBoolean(KEY_NOTIFICATION_INVITATION, true) }
     }
 
-    fun lastSeq(context: Context): Long =
-        prefs(context).getLong(KEY_LAST_SEQ, -1L)
+    fun lastSeq(context: Context, deviceId: String? = null): Long =
+        prefs(context, deviceId)?.getLong(KEY_LAST_SEQ, -1L) ?: -1L
 
-    fun setLastSeq(context: Context, seq: Long) {
-        prefs(context).edit().putLong(KEY_LAST_SEQ, seq).apply()
+    @Synchronized
+    fun setLastSeq(context: Context, seq: Long, deviceId: String? = null) {
+        prefs(context, deviceId)?.edit { putLong(KEY_LAST_SEQ, seq) }
     }
 
-    fun notificationStatus(context: Context): String =
-        prefs(context).getString(KEY_STATUS, "idle") ?: "idle"
+    fun notificationStatus(context: Context, deviceId: String? = null): String =
+        prefs(context, deviceId)?.getString(KEY_STATUS, null) ?: "idle"
 
-    fun setNotificationStatus(context: Context, status: String) {
-        prefs(context).edit().putString(KEY_STATUS, status).apply()
+    @Synchronized
+    fun setNotificationStatus(context: Context, status: String, deviceId: String? = null) {
+        prefs(context, deviceId)?.edit { putString(KEY_STATUS, status) }
     }
 
     fun gatewayId(context: Context, base: String): String? =
-        prefs(context).getString("$PREFIX_GATEWAY_ID$base", null)?.takeIf { it.isNotBlank() }
+        prefs(context)?.getString("$PREFIX_GATEWAY_ID$base", null)?.takeIf { it.isNotBlank() }
 
     fun setGatewayId(context: Context, base: String, id: String?) {
         if (id.isNullOrBlank()) return
-        val store = prefs(context)
+        val store = prefs(context) ?: return
         val editor = store.edit().putString("$PREFIX_GATEWAY_ID$base", id)
         // A cached alias may still have a revoked credential from a previous login.
         if (base == serverBaseUrl(context)) {
-            store.getString(KEY_COOKIE_SEALED, null)?.let { editor.putString("$PREFIX_GATEWAY_CRED$id", it) }
+            store.getString("$PREFIX_LOGIN$base", null)?.let { editor.putString("$PREFIX_GATEWAY_CRED$id", it) }
         }
         editor.apply()
     }
 
     fun savedLogin(context: Context, base: String): String? {
-        if (base == serverBaseUrl(context)) return cookieHeader(context)
-        return prefs(context).getString("$PREFIX_LOGIN$base", null)?.let(::unseal)?.takeIf { it.isNotBlank() }
+        return prefs(context)?.getString("$PREFIX_LOGIN$base", null)?.let(::unseal)?.takeIf { it.isNotBlank() }
     }
 
     fun credentialForGateway(context: Context, gatewayId: String?): String? {
         if (gatewayId.isNullOrBlank()) return null
-        return prefs(context).getString("$PREFIX_GATEWAY_CRED$gatewayId", null)
+        return prefs(context)?.getString("$PREFIX_GATEWAY_CRED$gatewayId", null)
             ?.let(::unseal)
             ?.takeIf { it.isNotBlank() }
     }
@@ -152,19 +303,18 @@ object GatewayPrefs {
     fun promoteLogin(context: Context, base: String, cookieHeader: String): Boolean {
         if (cookieHeader.isBlank()) return false
         val sealed = seal(cookieHeader) ?: return false
-        val store = prefs(context)
+        val store = prefs(context) ?: return false
         val gwId = gatewayId(context, base)
         store.edit().apply {
             putString("$PREFIX_LOGIN$base", sealed)
-            if (base == serverBaseUrl(context)) putString(KEY_COOKIE_SEALED, sealed)
             if (gwId != null) putString("$PREFIX_GATEWAY_CRED$gwId", sealed)
         }.apply()
         return true
     }
 
     fun clearLogins(context: Context) {
-        val store = prefs(context)
-        val editor = store.edit().remove(KEY_COOKIE_SEALED)
+        val store = prefs(context) ?: return
+        val editor = store.edit()
         store.all.keys
             .filter {
                 it.startsWith(PREFIX_LOGIN) ||
@@ -175,28 +325,29 @@ object GatewayPrefs {
         editor.apply()
     }
 
-    fun cookieHeader(context: Context): String? {
-        val sealed = prefs(context).getString(KEY_COOKIE_SEALED, null)?.takeIf { it.isNotBlank() } ?: return null
+    fun cookieHeader(context: Context, deviceId: String? = null): String? {
+        val device = registry(context).lookup(deviceId) ?: return null
+        val sealed = prefs(context, device.id)?.getString("$PREFIX_LOGIN${device.base}", null) ?: return null
         return unseal(sealed)?.takeIf { it.isNotBlank() }
     }
 
     /** Returns false when the Android Keystore could not encrypt the value. */
+    @Synchronized
     fun saveCookie(context: Context, cookieHeader: String?): Boolean {
-        val store = prefs(context)
-        val editor = store.edit()
-        val origin = serverBaseUrl(context)
-        val gwId = origin?.let { gatewayId(context, it) }
-        if (cookieHeader.isNullOrBlank()) {
-            if (origin != null) editor.remove("$PREFIX_LOGIN$origin")
-            if (gwId != null) editor.remove("$PREFIX_GATEWAY_CRED$gwId")
-            editor.remove(KEY_COOKIE_SEALED)
-        } else {
-            val sealed = seal(cookieHeader) ?: return false
-            editor.putString(KEY_COOKIE_SEALED, sealed)
-            if (origin != null) editor.putString("$PREFIX_LOGIN$origin", sealed)
-            if (gwId != null) editor.putString("$PREFIX_GATEWAY_CRED$gwId", sealed)
+        val current = registry(context)
+        val sealed = if (cookieHeader.isNullOrBlank()) null else seal(cookieHeader) ?: return false
+        val next = if (sealed == null) current else current.finish()
+        val device = next.active ?: return false
+        val store = prefs(context, device.id) ?: return false
+        val gwId = store.getString("$PREFIX_GATEWAY_ID${device.base}", null)
+        store.edit {
+            putString("$PREFIX_LOGIN${device.base}", sealed)
+            if (gwId != null) putString("$PREFIX_GATEWAY_CRED$gwId", sealed)
         }
-        editor.apply()
+        if (next != current) {
+            current.pending?.takeIf { it.id != device.id }?.let { erase(context, it.id) }
+            save(context, next)
+        }
         return true
     }
 

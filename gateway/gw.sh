@@ -17,9 +17,9 @@ ADMIN_FILE="$DIR/.gw_admin"
 
 gw_port() { echo "${GW_PORT:-3081}"; }
 
-# 网关构建号 = gateway.mjs + notify-store.mjs 的 sha256 前 12 位, 供插件检测"磁盘已更新但进程仍是旧版"
+# 网关构建号 = gateway.mjs + notify-store.mjs + notify-bots.mjs 的 sha256 前 12 位, 供插件检测"磁盘已更新但进程仍是旧版"
 build_id() {
-  node -e "const c=require('crypto'),fs=require('fs'),p=require('path');try{const h=c.createHash('sha256');for(const n of ['gateway.mjs','notify-store.mjs'])h.update(fs.readFileSync(p.join(process.argv[1],n)));process.stdout.write(h.digest('hex').slice(0,12))}catch{process.stdout.write('dev')}" "$DIR" 2>/dev/null || echo dev
+  node -e "const c=require('crypto'),fs=require('fs'),p=require('path');try{const h=c.createHash('sha256');for(const n of ['gateway.mjs','notify-store.mjs','notify-bots.mjs'])h.update(fs.readFileSync(p.join(process.argv[1],n)));process.stdout.write(h.digest('hex').slice(0,12))}catch{process.stdout.write('dev')}" "$DIR" 2>/dev/null || echo dev
 }
 
 # 内部管理密钥: 网关/插件共用, 0600 持久化; 这里只在缺失时创建

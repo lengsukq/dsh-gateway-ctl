@@ -58,9 +58,9 @@ function startUpstream() {
   });
 }
 
-function startGateway(dir, port, upstreamPort) {
+function startGateway(dir, port, upstreamPort, bind = '127.0.0.1') {
   const child = spawn(process.execPath, [GATEWAY], {
-    env: { ...process.env, GW_DIR: dir, GW_PORT: String(port), GW_UPSTREAM_PORT: String(upstreamPort), GW_BUILD_ID: 'selftest-build' },
+    env: { ...process.env, GW_BIND: bind, GW_REQUIRE_HTTPS: '0', GW_DIR: dir, GW_PORT: String(port), GW_UPSTREAM_PORT: String(upstreamPort), GW_BUILD_ID: 'selftest-build' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const state = { child, out: '' };
@@ -231,7 +231,7 @@ try {
   // 1) 公开状态只给最小字段
   const status = await call(port, 'GET', '/__gw/status');
   const statusBody = JSON.parse(status.text);
-  check('公开 /__gw/status 仅最小字段', status.status === 200 && statusBody.ok === true && !('upstream' in statusBody) && !('clientIp' in statusBody) && !('config' in statusBody), status.text);
+  check('公开 /__gw/status 仅最小字段', status.status === 200 && statusBody.ok === true && typeof statusBody.gatewayId === 'string' && statusBody.gatewayId.length === 32 && !('upstream' in statusBody) && !('clientIp' in statusBody) && !('config' in statusBody), status.text);
 
   // 2) 回环无凭证 = 拒绝 (核心回归: 修复前 200)
   const cfgNoAuth = await call(port, 'GET', '/__gw/config');
@@ -274,6 +274,7 @@ try {
   const rootAuthed = await call(port, 'GET', '/', { cookie: sessionCookie });
   const proxiedApi = await call(port, 'GET', '/api/gw/status', { cookie: sessionCookie });
   check('会话 Cookie 放行页面', rootAuthed.status === 200 && rootAuthed.text.includes('UPSTREAM_OK'), `${rootAuthed.status} ${rootAuthed.text.slice(0, 60)}`);
+  check('缺失 DSH Cookie 时自动补签', rootAuthed.setCookies.some((c) => c.startsWith('dsh-auth-')), rootAuthed.setCookies.join(','));
   check('会话 Cookie 放行 /api 代理', proxiedApi.status === 200, String(proxiedApi.status));
 
   const uploadBody = crypto.randomBytes(2 * 1024 * 1024 + 137);
@@ -311,13 +312,16 @@ try {
   check('sessions.json 为 0600', (fs.statSync(sessionsFile).mode & 0o777) === 0o600, String(fs.statSync(sessionsFile).mode & 0o777));
 
   // 10) 重启后会话仍有效 (持久化)
+  const localOnly = await call(port, 'GET', '/__gw/remotes', { cookie: sessionCookie });
+  check('回环监听不公布局域网地址', localOnly.text === JSON.stringify({ remotes: [], discovered: [] }), localOnly.text);
   await stopGateway(gw);
-  gw = startGateway(dir, port, upstream.port);
+  gw = startGateway(dir, port, upstream.port, '0.0.0.0');
   await waitForGateway(port, gw);
   const adminKeyAfterRestart = fs.readFileSync(adminKeyPath, 'utf8').trim();
+  const statusAfterRestart = JSON.parse((await call(port, 'GET', '/__gw/status')).text);
   const rootAfterRestart = await call(port, 'GET', '/', { cookie: sessionCookie });
   check('网关重启后会话仍有效', rootAfterRestart.status === 200 && rootAfterRestart.text.includes('UPSTREAM_OK'), `${rootAfterRestart.status}`);
-  check('内部管理密钥跨重启保持不变', adminKeyAfterRestart === adminKey, adminKeyAfterRestart.slice(0, 6));
+  check('内部管理密钥与 gatewayId 跨重启保持不变', adminKeyAfterRestart === adminKey && statusAfterRestart.gatewayId === statusBody.gatewayId, adminKeyAfterRestart.slice(0, 6));
 
   // 11) 配对令牌: 创建 → 消费 → 重放
   const pairCreate = await call(port, 'POST', '/__gw/pair/create', { headers: admin });
@@ -349,14 +353,23 @@ try {
   const ping = await call(port, 'HEAD', '/__gw/ping');
   check('公开 HEAD ping → 204', ping.status === 204 && !ping.text && ping.headers.get('cache-control') === 'no-store', String(ping.status));
   check('GET ping → 405', (await call(port, 'GET', '/__gw/ping')).status === 405);
+  fs.writeFileSync(path.join(dir, 'tunnel.url'), 'https://old.trycloudflare.com');
+  fs.writeFileSync(path.join(dir, 'tunnel.pid'), String(process.pid));
+  fs.writeFileSync(path.join(dir, 'tunnel.log'), `${new Date().toISOString()} INF | https://old.trycloudflare.com |\n`);
   const emptyRemotes = await call(port, 'GET', '/__gw/remotes', { cookie: sessionCookie });
-  check('未配置地址时返回空列表', emptyRemotes.status === 200 && emptyRemotes.text === JSON.stringify({ remotes: [] }), emptyRemotes.text);
+  const privateHosts = new Set(Object.values(os.networkInterfaces()).flat()
+    .filter(i => !i.internal && i.family === 'IPv4' && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(i.address))
+    .map(i => i.address));
+  const discovered = [...privateHosts].map(host => ({ baseUrl: `http://${host}:${port}`, label: '局域网' }));
+  check('发现地址与配置分离，排除失效隧道', emptyRemotes.status === 200 && emptyRemotes.text === JSON.stringify({ remotes: [], discovered }), emptyRemotes.text);
+  const origin = discovered[0]?.baseUrl || 'https://old.trycloudflare.com';
+  check('发现地址不授予 CORS', (await call(port, 'OPTIONS', '/__gw/remotes', { headers: { origin } })).status === 403);
   const address = { baseUrl: 'https://gateway.example.org', label: '测试' };
   fs.writeFileSync(path.join(dir, 'remotes.json'), JSON.stringify({ remotes: [{ ...address, id: 'private' }] }));
   check('无凭证 remotes → 401', (await call(port, 'GET', '/__gw/remotes')).status === 401);
   check('POST remotes → 405', (await call(port, 'POST', '/__gw/remotes', { cookie: deviceCookie })).status === 405);
   const deviceRemotes = await call(port, 'GET', '/__gw/remotes', { cookie: deviceCookie });
-  check('设备凭证只获取地址和标签', deviceRemotes.status === 200 && deviceRemotes.text === JSON.stringify({ remotes: [address] }), deviceRemotes.text);
+  check('设备凭证只获取地址和标签', deviceRemotes.status === 200 && deviceRemotes.text === JSON.stringify({ remotes: [address], discovered }), deviceRemotes.text);
 
   const deviceRoot = await call(port, 'GET', '/', { cookie: deviceCookie });
   check('设备凭证放行页面', deviceRoot.status === 200, String(deviceRoot.status));
@@ -449,6 +462,99 @@ try {
   const live = await sse.next();
   check('SSE 实时推送新通知', live.event === 'notification' && live.data?.seq === 3 && live.data?.eventId === 'evt-3', JSON.stringify(live));
   sse.close();
+
+  // 11b) 离线机器人提醒（企业微信 + 钉钉 + 自定义超时）
+  const botCalls = [];
+  const botServer = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      botCalls.push({ url: req.url, body: JSON.parse(body || '{}') });
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ errcode: 0, errmsg: 'ok' }));
+    });
+  });
+  await new Promise((resolve) => botServer.listen(0, '127.0.0.1', resolve));
+  const botPort = botServer.address().port;
+  const dingSecret = 'SEC-selftest-secret';
+  try {
+    const botNoAuth = await call(port, 'GET', '/__gw/notify/bots');
+    const botDevice = await call(port, 'GET', '/__gw/notify/bots', { cookie: deviceCookie });
+    check('机器人配置拒绝未登录与设备凭证', botNoAuth.status === 403 && botDevice.status === 403, `${botNoAuth.status}/${botDevice.status}`);
+
+    const botSave = await call(port, 'POST', '/__gw/notify/bots', {
+      headers: admin,
+      body: JSON.stringify({
+        fallbackTimeoutSeconds: 1,
+        wecom: { enabled: true, webhookUrl: `http://127.0.0.1:${botPort}/wecom?key=secret-wecom-token-1234` },
+        dingtalk: { enabled: true, webhookUrl: `http://127.0.0.1:${botPort}/dingtalk?access_token=secret-ding-token-5678`, secret: dingSecret },
+      }),
+    });
+    const botSaveBody = JSON.parse(botSave.text);
+    check(
+      '机器人配置保存并返回脱敏预览',
+      botSave.status === 200
+        && botSaveBody.bots.fallbackTimeoutSeconds === 1
+        && botSaveBody.bots.wecom.configured === true
+        && botSaveBody.bots.dingtalk.hasSecret === true
+        && !botSave.text.includes('secret-wecom-token')
+        && !botSave.text.includes('secret-ding-token')
+        && !botSave.text.includes(dingSecret),
+      botSave.text,
+    );
+
+    const botTest = await call(port, 'POST', '/__gw/notify/bots/test', {
+      headers: admin,
+      body: JSON.stringify({ channel: 'all' }),
+    });
+    check('机器人测试发送同时触达企微与钉钉', botTest.status === 200 && JSON.parse(botTest.text).ok === true && botCalls.length === 2, `${botTest.status} calls=${botCalls.length} ${botTest.text}`);
+    const dingCall = botCalls.find((item) => item.url.startsWith('/dingtalk'));
+    const dingUrl = new URL(`http://127.0.0.1:${botPort}${dingCall?.url || ''}`);
+    const dingTs = dingUrl.searchParams.get('timestamp') || '';
+    const dingSign = dingUrl.searchParams.get('sign') || '';
+    const expectedSign = crypto.createHmac('sha256', dingSecret).update(`${dingTs}\n${dingSecret}`, 'utf8').digest('base64');
+    check('钉钉测试请求携带正确的 HMAC-SHA256 签名', Boolean(dingTs && dingSign && dingSign === expectedSign), dingCall?.url || '');
+
+    // 无 App SSE 连接时：先等待 1s 超时，再转交机器人
+    botCalls.length = 0;
+    const offlineEvent = {
+      eventId: 'evt-bot-offline',
+      kind: 'needs_input',
+      pendingKinds: ['approval'],
+      sessionId: 's-bot',
+      sessionTitle: '离线提醒测试',
+      summary: '等待你批准操作',
+      createdAt: new Date().toISOString(),
+    };
+    await call(port, 'POST', '/__gw/notify/publish', { headers: admin, body: JSON.stringify({ events: [offlineEvent] }) });
+    await new Promise((r) => setTimeout(r, 250));
+    check('超时前不会立即推送机器人', botCalls.length === 0, String(botCalls.length));
+    await new Promise((r) => setTimeout(r, 1100));
+    check('App 未连接超时后自动推送企微与钉钉', botCalls.length === 2 && botCalls.some((c) => c.url.startsWith('/wecom') && c.body.msgtype === 'markdown') && botCalls.some((c) => c.url.startsWith('/dingtalk') && c.body.msgtype === 'markdown'), JSON.stringify(botCalls));
+
+    // 在超时窗口内 App 连上 SSE：取消待转交定时器
+    botCalls.length = 0;
+    const cancelEvent = {
+      eventId: 'evt-bot-cancel',
+      kind: 'session_finished',
+      outcome: 'completed',
+      sessionId: 's-bot-2',
+      sessionTitle: '重连取消测试',
+      summary: '已完成',
+      createdAt: new Date().toISOString(),
+    };
+    await call(port, 'POST', '/__gw/notify/publish', { headers: admin, body: JSON.stringify({ events: [cancelEvent] }) });
+    const cancelSse = await openSse(port, '/__gw/notify/stream', sessionCookie);
+    await new Promise((r) => setTimeout(r, 1200));
+    cancelSse.close();
+    check('超时前 App 重连会自动取消机器人补发', botCalls.length === 0, String(botCalls.length));
+    await call(port, 'POST', '/__gw/notify/bots', {
+      headers: admin,
+      body: JSON.stringify({ wecom: { enabled: false }, dingtalk: { enabled: false } }),
+    });
+  } finally {
+    await new Promise((resolve) => botServer.close(resolve));
+  }
 
   // 12) 设备凭证到期 (服务端校验)
   const devicesFile = path.join(dir, 'devices.json');

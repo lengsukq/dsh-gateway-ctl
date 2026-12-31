@@ -122,9 +122,22 @@ DSH Web 的客户端服务 `uiWorkspace.openSession(sessionId)` 会选中会话�
 - 暴露 `window.__dshGatewayOpenSession(sessionId)` 给 WebView；
 - 任务列表和最近通知行点击都走同一个入口。
 
+## 离线机器人兜底（企业微信 / 钉钉）
+
+当 Android App 没有连接到网关（没有活跃的非 `admin` SSE 通知流）时，网关可在自定义超时时间（`0`–`3600` 秒，默认 `30` 秒，支持如 `10`、`30`、`60` 或立即发送）后将通知转交到企业微信群机器人或钉钉自定义机器人（支持可选 `SEC...` 加签密钥 HMAC-SHA256 签名）。
+
+- 配置文件为 `~/.dsh/gateway/notify-bots.json`（`0600`、原子写），不写入 `config.json` 或状态接口。
+- 如果 App 在超时前连上 `/__gw/notify/stream`，待转交的定时器会被立即取消，并由 SSE 正常重放事件。
+- 网关管理接口（均要求口令会话或回环 `x-gw-admin`，写入与测试需 `x-gw-request: 1` 与同源校验）：
+  - `GET /__gw/notify/bots`（插件代理 `/api/gw/notify/bots`）：返回脱敏预览、`pendingCount`、`connectedClients` 与最近一次发送结果，绝不返回原始 Webhook URL 或加签密钥。
+  - `POST /__gw/notify/bots`：更新 `fallbackTimeoutSeconds`、`notifyOnNeedsInput`、`notifyOnFinished`、`wecom`、`dingtalk`。省略 `webhookUrl` / `secret` 会保留原值；传空字符串会清除并自动关闭对应渠道。
+  - `POST /__gw/notify/bots/test`（插件代理 `/api/gw/notify/bots/test`）：向 `wecom`、`dingtalk` 或 `all` 发送测试消息并返回各渠道结果。
+
+DSH Web 的「设置」Tab 新增「离线机器人提醒」卡片，可直接配置超时时间、事件类型、Webhook 地址、钉钉加签密钥与测试发送。
+
 ## 不在首版范围
 
 - 没有 iOS/桌面客户端。iOS 需要另做 WKWebView 壳，并单独设计 APNs/后台刷新，不能把 Android 的前台服务方案直接搬过去。
 - 没有浏览器系统通知；Web UI 只做任务/通知列表和徽标。
 - 不覆盖 ACP/Codex 等外部工作区事件，只覆盖 DSH 原生顶层会话。
-- 不把通知发送到第三方云或 FCM；数据只经过你自己的网关。
+- 不把通知发送到第三方云或 FCM；除用户显式启用的企业微信/钉钉 Webhook 外，数据只经过你自己的网关。

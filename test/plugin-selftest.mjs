@@ -75,6 +75,8 @@ const gateway = http.createServer((req, res) => {
   if (req.url === '/__gw/pair/cancel') { send(200, { ok: true, pairId: 'pair_test', status: 'cancelled' }); return; }
   if (req.url === '/__gw/notify/snapshot') { send(200, { ok: true, tasks: [], events: [], latestSeq: 0, readEventIds: [], freshness: { state: 'live', observedAt: new Date().toISOString() } }); return; }
   if (req.url === '/__gw/notify/read') { send(200, { ok: true, readEventIds: ['evt_1'] }); return; }
+  if (req.url === '/__gw/notify/bots') { send(200, { ok: true, connectedClients: 0, bots: { fallbackTimeoutSeconds: 30, notifyOnNeedsInput: true, notifyOnFinished: true, wecom: { enabled: false, configured: false, webhookPreview: '', insecureHttp: false }, dingtalk: { enabled: false, configured: false, webhookPreview: '', hasSecret: false, secretPreview: '', insecureHttp: false }, pendingCount: 0, lastResult: null } }); return; }
+  if (req.url === '/__gw/notify/bots/test') { send(200, { ok: true, results: [{ channel: 'wecom', ok: true, status: 200, error: '', latencyMs: 12 }], connectedClients: 0 }); return; }
   if (req.url === '/__gw/devices/update') { send(200, { ok: true, device: { id: 'dev_1', label: '我的手机' } }); return; }
   if (req.url === '/__gw/admin/keys') { send(200, { ok: true, admin: { exists: true, ageDays: 0 }, sessions: { count: 1 }, devices: { active: 12 } }); return; }
   if (req.url === '/__gw/logs') { send(200, { ok: true, logs: [] }); return; }
@@ -173,6 +175,12 @@ try {
   check('/api/gw/pair/cancel 通过改动校验', pairCancel.status === 200 && pairCancel.body.status === 'cancelled', pairCancel.raw);
   const read = await callRoute('/api/gw/notify/read', { method: 'POST', body: { eventIds: ['evt_1'] } });
   check('/api/gw/notify/read 只转发已读状态', read.status === 200 && read.body.readEventIds.includes('evt_1'), read.raw);
+  const botsGet = await callRoute('/api/gw/notify/bots');
+  check('/api/gw/notify/bots GET 返回脱敏配置', botsGet.status === 200 && botsGet.body.bots && botsGet.body.bots.fallbackTimeoutSeconds === 30, botsGet.raw);
+  const botsCross = await callRoute('/api/gw/notify/bots', { method: 'POST', body: { fallbackTimeoutSeconds: 10 }, headers: { origin: 'https://evil.example' } });
+  check('跨站 POST /api/gw/notify/bots 被拦下', botsCross.status === 403, botsCross.raw);
+  const botsTest = await callRoute('/api/gw/notify/bots/test', { method: 'POST', body: { channel: 'wecom' } });
+  check('/api/gw/notify/bots/test 正常转发', botsTest.status === 200 && botsTest.body.ok === true, botsTest.raw);
   const rename = await callRoute('/api/gw/devices/update', { method: 'POST', body: { deviceId: 'dev_1', label: '我的手机' } });
   check('/api/gw/devices/update 转发备注', rename.status === 200 && rename.body.device.label === '我的手机', rename.raw);
 

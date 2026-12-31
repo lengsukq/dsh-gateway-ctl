@@ -74,6 +74,7 @@ function fakeFetch(url) {
   else if (s.includes('/api/gw/keys')) payload = KEY_SUMMARY;
   else if (s.includes('/api/gw/logs')) payload = { ok: true, logs: [] };
   else if (s.includes('/api/gw/pair/create')) payload = { ok: true, token: 'pair-token-abcdefghijklmnop', expiresAt: Date.now() + 90000, ttlSeconds: 90 };
+  else if (s.includes('/api/gw/notify/bots')) payload = { ok: true, connectedClients: 0, bots: { fallbackTimeoutSeconds: 30, notifyOnNeedsInput: true, notifyOnFinished: true, wecom: { enabled: false, configured: false, webhookPreview: '', insecureHttp: false }, dingtalk: { enabled: false, configured: false, webhookPreview: '', hasSecret: false, secretPreview: '', insecureHttp: false }, pendingCount: 0, lastResult: null } };
   else if (s.includes('/api/gw/config')) payload = { ok: true, config: { deviceTtlDays: 365, pairTtlSeconds: 90 } };
   return Promise.resolve({ ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) });
 }
@@ -165,12 +166,20 @@ function collectText(node, out = []) {
   return out;
 }
 
+function hasNode(node, predicate) {
+  if (node == null) return false;
+  if (Array.isArray(node)) return node.some((child) => hasNode(child, predicate));
+  if (typeof node !== 'object') return false;
+  if (predicate(node)) return true;
+  return Array.isArray(node.children) && node.children.some((child) => hasNode(child, predicate));
+}
+
 let failed = 0;
 const expectations = {
   qr: ['公网远程', '局域网', '一次性配对 (90s)', '复制一次性配对链接', '/__gw/pair?t=pairTok123'],
   remotes: ['管理用于外网访问的域名', '我的'],
   tasks: [
-    '工作台 · 2', '需要你', '已结束', '进行中', '1 项需要你处理',
+    '工作台', '全部 3', '待处理 1', '需要你', '已结束', '进行中', '1 项需要你处理',
     '等待你：审批', '等待审批的会话', '第 2 轮 · 第 3 步 · 工具 bash',
     '运行中', '正在运行的会话', '已完成', '已完成的会话',
     '最近回复', '已经定位到问题，正在等你确认。', '已修复通知标题，任务概览会显示最近回复。',
@@ -206,6 +215,33 @@ for (const tab of Object.keys(expectations)) {
     console.error(`✗ tab=${tab}: 渲染抛错\n${(e && e.stack) || e}`);
     failed += 1;
   }
+}
+
+// 工作台的新搜索/筛选控件、页签语义与配对初始态必须可达。
+try {
+  pass = { mode: 'panel', tab: 'tasks', entryOpen: false, force: {} };
+  hookIndex = 0;
+  nullSeen = 0;
+  const tasksTree = PanelType({ onClose: () => {} });
+  const treeCheck = [
+    ['tablist', hasNode(tasksTree, (node) => node.props?.role === 'tablist')],
+    ['任务搜索', hasNode(tasksTree, (node) => node.props?.['aria-label'] === '搜索任务')],
+    ['状态筛选', hasNode(tasksTree, (node) => String(node.props?.className || '').includes('dsh-gw-filter-chip'))],
+  ].filter(([, present]) => !present).map(([name]) => name);
+  if (treeCheck.length) throw new Error(`缺少 ${treeCheck.join('、')}`);
+
+  pass = { mode: 'panel', tab: 'qr', entryOpen: false, force: {} };
+  hookIndex = 0;
+  nullSeen = 0;
+  const qrStartTree = PanelType({ onClose: () => {} });
+  const qrStartText = collectText(qrStartTree).join(' | ');
+  if (!qrStartText.includes('生成配对二维码') || qrStartText.includes('复制一次性配对链接')) {
+    throw new Error('未生成配对码时应显示起步按钮且不提前展示二维码面板');
+  }
+  console.log('✓ 工作台搜索/筛选、本地 tab 语义与配对起步态正常');
+} catch (e) {
+  console.error(`✗ 插件自适应结构测试失败\n${(e && e.stack) || e}`);
+  failed += 1;
 }
 
 // 只读(扫码设备)态: 必须出现只读横幅与口令登出入口

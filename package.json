@@ -1,11 +1,11 @@
 {
   "name": "dsh-gateway-ctl",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Self-written remote gateway controller for DSH web: uniform credential gate on port 3081 (no IP-based free access), persisted keys/sessions/devices, paired-device fingerprints, and Cloudflare tunnel management.",
   "type": "module",
   "main": "lib/index.js",
   "scripts": {
-    "test": "node gateway/selftest.mjs && node test/plugin-selftest.mjs && node test/client-render.mjs && node --test test/task-activity.test.mjs test/notify-store.test.mjs test/task-monitor.test.mjs",
+    "test": "node gateway/selftest.mjs && node test/plugin-selftest.mjs && node test/client-render.mjs && node --test test/task-activity.test.mjs test/notify-store.test.mjs test/notify-bots.test.mjs test/task-monitor.test.mjs test/android-contrast.test.mjs test/whale-brand.test.mjs",
     "test:android": "cd apps/android && ./gradlew :app:testDebugUnitTest",
     "build:android": "cd apps/android && ./gradlew :app:assembleDebug"
   },

@@ -33,6 +33,23 @@ class ActivityFeedTest {
         assertEquals("2026-12-27T12:00:00Z", snapshot.observedAt)
     }
 
+    @Test fun cacheKeepsDeviceSpecificTasksReadMarkersAndFreshness() {
+        val first = ActivitySnapshot.fromJson(sample)
+        val second = first.copy(
+            tasks = first.tasks.take(1), readEventIds = setOf("n1", "n2"),
+            freshness = SnapshotFreshness.LIVE, observedAt = "2026-12-27T12:05:00Z",
+        )
+        val cache = mapOf(
+            GatewayPrefs.workbenchCacheKey("a") to first.toCacheJson(),
+            GatewayPrefs.workbenchCacheKey("b") to second.toCacheJson(),
+        )
+        fun restore(id: String) = ActivitySnapshot.fromJson(cache.getValue(GatewayPrefs.workbenchCacheKey(id)))
+        assertEquals(first, restore("a"))
+        assertEquals(second, restore("b"))
+        assertEquals(1, restore("a").unreadCount)
+        assertEquals(0, restore("b").unreadCount)
+    }
+
     @Test fun waitsSortBeforeRunningAndCompleted() {
         val snapshot = ActivitySnapshot.fromJson(sample)
         assertEquals(listOf("s1", "s3", "s2"), snapshot.tasksFor(TaskFilter.ALL).map { it.sessionId })

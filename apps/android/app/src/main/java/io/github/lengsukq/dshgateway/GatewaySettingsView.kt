@@ -38,7 +38,7 @@ internal class GatewaySettingsView(context: Context) : FrameLayout(context) {
     private val statusExplanation = context.tideText("", 14f, R.color.text_secondary, 400, lineSpacing = 1.35f)
     private val nextButton = AppCompatButton(context)
     private val notificationCard = LinearLayout(context)
-    private val disableRow = rowItem(R.drawable.ic_stop, "关闭后台通知") { onDisableNotifications() }
+    private val disableRow = rowItem(R.drawable.ic_stop, "关闭当前设备的通知") { onDisableNotifications() }
     private var pendingAction: (() -> Unit)? = null
 
     init {
@@ -158,7 +158,7 @@ internal class GatewaySettingsView(context: Context) : FrameLayout(context) {
         copy.addView(context.tideText("清除本机登录", 15f, R.color.status_error, 600).apply {
             setPadding(tideDp(12), 0, 0, 0)
         })
-        copy.addView(context.tideCaption("退出这台手机的登录并关闭后台通知，不会撤销电脑端设备凭证。").apply {
+        copy.addView(context.tideCaption("仅退出当前网关并关闭它的通知，不会撤销电脑端设备凭证。").apply {
             setPadding(tideDp(12), tideDp(4), 0, 0)
         })
         card.addView(copy, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))

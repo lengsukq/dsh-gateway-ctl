@@ -72,7 +72,8 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_MANUAL = "showing_manual"
         private const val CONNECTION_PAGE = "CONNECTION"
         private const val STATE_TAB = "selected_tab"
-        private const val STATE_FILTER = "workbench_filter"
+        private const val STATE_DEVICE = "pending_device"
+        private const val NEW_SESSION = "@new"
         private const val LOGIN_PATH = "/__gw/login"
         private const val PAIR_PATH = "/__gw/pair"
     }
@@ -98,9 +99,8 @@ class MainActivity : AppCompatActivity() {
     private var pageLoaded = false
     private var pageProblem: WebProblem? = null
     private var pageProblemUrl: String? = null
-    private var pendingSessionId: String? = null
-    private var pluginOpenAttempts = 0
-    private var openFallbackAttempted = false
+    private val sessionNavigation = SessionNavigation()
+    private val pendingSessionId: String? get() = sessionNavigation.pending
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var statusReceiverRegistered = false
     private var networkCallbackRegistered = false
@@ -143,6 +143,7 @@ class MainActivity : AppCompatActivity() {
             if (intent?.action != NotificationService.STATUS_ACTION) return
             notificationStartFailed = false
             refreshToolbar()
+            if (connectionPanel.isShown) connectionPanel.renderDevices()
         }
     }
 
@@ -167,10 +168,8 @@ class MainActivity : AppCompatActivity() {
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) {
-                GatewayPrefs.setNotificationsEnabled(this, true)
-                GatewayPrefs.setNotificationStatus(this, NotificationService.STATUS_CONNECTING)
+                ensureNotificationService(force = false)
                 refreshToolbar()
-                ensureNotificationService(force = true)
             } else {
                 // Keep the user's preference; Android permission is shown separately in Settings.
                 refreshToolbar()
@@ -185,20 +184,23 @@ class MainActivity : AppCompatActivity() {
                 callback.onReceiveValue(null)
                 return@registerForActivityResult
             }
+            val owner = webView
             uploadExecutor.execute {
                 try {
                     val staged = uris.map { UploadStaging.stage(this, it) }
                     handler.post {
-                        if (isDestroyed) callback.onReceiveValue(null)
+                        if (isDestroyed || owner !== webView) callback.onReceiveValue(null)
                         else callback.onReceiveValue(staged.map { it.uri }.toTypedArray())
                     }
                 } catch (error: IOException) {
                     Log.w(TAG, "selected upload could not be read", error)
                     handler.post {
-                        if (!isDestroyed) {
+                        if (owner !== webView || isDestroyed) {
+                            callback.onReceiveValue(null)
+                        } else {
                             Toast.makeText(this, "无法读取所选文件：${error.message ?: "请重新选择"}", Toast.LENGTH_LONG).show()
+                            callback.onReceiveValue(null)
                         }
-                        callback.onReceiveValue(null)
                     }
                 }
             }
@@ -216,15 +218,21 @@ class MainActivity : AppCompatActivity() {
         setupListeners()
         registerStatusReceiver()
         registerNetworkCallback()
-        pendingSessionId = savedInstanceState?.getString(STATE_PENDING_SESSION)
+        if (savedInstanceState?.getString(STATE_DEVICE) == GatewayPrefs.activeId(this)) {
+            savedInstanceState?.getString(STATE_PENDING_SESSION)?.let {
+                sessionNavigation.replace(it)
+                enterWorkbenchOnReady = false
+            }
+        }
         serverBaseUrl = GatewayPrefs.serverBaseUrl(this)
         handleSessionIntent(intent)
         val savedBase = serverBaseUrl
         val savedCookie = if (savedBase != null) GatewayPrefs.cookieHeader(this) else null
+        savedBase?.let(::clearGatewayCookies)
         if (savedBase != null && !savedCookie.isNullOrBlank()) {
             restoreWebViewCookie(savedBase, savedCookie)
         }
-        if (savedInstanceState == null) {
+        if (savedInstanceState == null || pendingSessionId != null) {
             when {
                 savedBase != null && pendingSessionId == null && !savedCookie.isNullOrBlank() -> {
                     enterWorkbenchOnReady = false
@@ -233,7 +241,6 @@ class MainActivity : AppCompatActivity() {
                 }
                 savedBase != null -> {
                     showWebPanel()
-                    webView.loadUrl("${savedBase}/")
                 }
                 else -> showSetupPanel()
             }
@@ -254,23 +261,18 @@ class MainActivity : AppCompatActivity() {
                     }
                     else -> {
                         if (!savedCookie.isNullOrBlank()) showWorkbench()
-                        else {
-                            showWebPanel()
-                            webView.loadUrl("${savedBase}/")
-                        }
+                        else showWebPanel()
                     }
                 }
             }
         } else {
             showSetupPanel()
         }
-        savedInstanceState?.getString(STATE_FILTER)?.let { name ->
-            TaskFilter.entries.firstOrNull { it.name == name }?.let { workbenchPanel.setFilter(it) }
-        }
         refreshToolbar()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    GatewayPrefs.isAdding(this@MainActivity) -> cancelAdding()
                     workbenchPanel.visibility == View.VISIBLE -> {
                         isEnabled = false
                         onBackPressedDispatcher.onBackPressed()
@@ -279,7 +281,7 @@ class MainActivity : AppCompatActivity() {
                     settingsPanel.visibility == View.VISIBLE -> showWorkbench()
                     setupPanel.visibility == View.VISIBLE ->
                         if (findViewById<View>(R.id.manual_form).visibility == View.VISIBLE) showManualForm(false)
-                        else if (serverBaseUrl != null) showWebPanel() else finish()
+                        else if (serverBaseUrl != null) showConnection() else finish()
                     pageProblem != null && webView.canGoBack() -> webView.goBack()
                     webView.canGoBack() -> webView.goBack()
                     webContainer.visibility == View.VISIBLE && serverBaseUrl != null -> showWorkbench()
@@ -307,7 +309,7 @@ class MainActivity : AppCompatActivity() {
         outState.putBoolean(STATE_SETUP, setupPanel.visibility == View.VISIBLE)
         outState.putBoolean(STATE_MANUAL, findViewById<View>(R.id.manual_form).visibility == View.VISIBLE)
         currentTab?.let { outState.putString(STATE_TAB, if (connectionPanel.visibility == View.VISIBLE) CONNECTION_PAGE else it.name) }
-        outState.putString(STATE_FILTER, workbenchPanel.filter().name)
+        outState.putString(STATE_DEVICE, GatewayPrefs.activeId(this))
     }
 
     override fun onResume() {
@@ -362,6 +364,8 @@ class MainActivity : AppCompatActivity() {
         workbenchPanel = GatewayWorkbenchView(this).apply {
             visibility = View.GONE
             onOpenSession = ::openSessionFromWorkbench
+            onNewSession = { openSessionFromWorkbench(NEW_SESSION) }
+            onSwitchDevice = ::switchDevice
             onOpenConnection = { showConnection() }
             onUnreadChange = { count -> if (::bottomNav.isInitialized) bottomNav.setUnread(count) }
             onScrollChanged = { _, _ -> bottomNav.requestBackdropRefresh() }
@@ -378,9 +382,17 @@ class MainActivity : AppCompatActivity() {
                 val base = serverBaseUrl
                 if (base == null) showSetupPanel(manual = true)
                 else if (target == base) showWorkbench()
-                else addresses.pick(target) { connectToGateway(target, "$target/") }
+                else addresses.pick(target) { connectToGateway(target, "$target/", route = true) }
             }
             onManual = { showSetupPanel(manual = true) }
+            onSwitchDevice = ::switchDevice
+            onRemoveDevice = ::removeDevice
+            onRenameDevice = { id, name ->
+                GatewayPrefs.rename(this@MainActivity, id, name)
+                connectionPanel.renderDevices()
+                workbenchPanel.renderDevices()
+                ensureNotificationService(force = false)
+            }
             onScan = ::launchScanner
             onLogin = ::showGatewayLogin
             onScrollChanged = { _, _ -> bottomNav.requestBackdropRefresh() }
@@ -455,7 +467,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateSessionNavigation() {
         if (currentTab != GatewayTab.SESSION) return
-        bottomNav.visibility = if (keyboardVisible && !sideNavigation) View.GONE else View.VISIBLE
+        bottomNav.visibility = if (GatewayPrefs.isAdding(this) || (keyboardVisible && !sideNavigation)) View.GONE else View.VISIBLE
         val params = webContainer.layoutParams as FrameLayout.LayoutParams
         val margin = if (keyboardVisible || sideNavigation) 0 else dp(Tide.DOCK_HEIGHT + Tide.DOCK_GAP * 2)
         if (params.bottomMargin != margin) {
@@ -485,7 +497,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupListeners() {
-        setupCancelButton.setOnClickListener { showWebPanel() }
+        setupCancelButton.setOnClickListener { if (GatewayPrefs.isAdding(this)) cancelAdding() else showConnection() }
         findViewById<Button>(R.id.manual_toggle).setOnClickListener {
             showManualForm(findViewById<View>(R.id.manual_form).visibility != View.VISIBLE)
         }
@@ -547,6 +559,7 @@ class MainActivity : AppCompatActivity() {
         }
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                if (view !== webView) return true
                 val uri = request?.url ?: return false
                 val scheme = uri.scheme?.lowercase()
                 if (scheme == "dshapk") {
@@ -559,16 +572,17 @@ class MainActivity : AppCompatActivity() {
                     }
                     return true
                 }
-                val currentHost = serverBaseUrl?.let { GatewayUrl.hostOf(it) }
+                val origin = serverBaseUrl?.toHttpUrlOrNull()?.resolve("/")
                 if (scheme == "about" || scheme == "data" || scheme == "blob" || scheme == "javascript") {
                     return false
                 }
-                if ((scheme == "http" || scheme == "https") && uri.host?.lowercase() == currentHost) return false
+                if ((scheme == "http" || scheme == "https") && origin != null && uri.toString().toHttpUrlOrNull()?.resolve("/") == origin) return false
                 openExternally(uri)
                 return true
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                if (view !== webView) return
                 pageLoaded = false
                 if (url != null && url == pageProblemUrl) {
                     super.onPageStarted(view, url, favicon)
@@ -580,9 +594,10 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
-                if (pageProblem != null) return
+                if (view !== webView || pageProblem != null) return
                 val origin = serverBaseUrl?.toHttpUrlOrNull()?.resolve("/")
-                if (origin != null && url?.toHttpUrlOrNull()?.resolve("/") == origin) {
+                if (origin == null || url?.toHttpUrlOrNull()?.resolve("/") != origin) return
+                run {
                     val script = assets.open("file-actions.js").bufferedReader().use { it.readText() }
                     webView.evaluateJavascript("if(location.origin+'/'===${JSONObject.quote(origin.toString())}) { $script }", null)
                 }
@@ -610,6 +625,7 @@ class MainActivity : AppCompatActivity() {
                 request: WebResourceRequest?,
                 error: WebResourceError?,
             ) {
+                if (view !== webView) return
                 if (request?.isForMainFrame == true) {
                     renderWebProblem(
                         if (error?.errorCode == ERROR_FAILED_SSL_HANDSHAKE) WebProblem.CERTIFICATE
@@ -621,6 +637,7 @@ class MainActivity : AppCompatActivity() {
             override fun onReceivedHttpError(
                 view: WebView?, request: WebResourceRequest?, response: WebResourceResponse?,
             ) {
+                if (view !== webView) return
                 if (request?.isForMainFrame != true) return
                 val path = request.url.path
                 val code = response?.statusCode ?: return
@@ -638,6 +655,7 @@ class MainActivity : AppCompatActivity() {
         }
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                if (view !== webView) return
                 pageProgress.progress = newProgress
                 pageProgress.visibility = if (newProgress >= 100 || pageProblem != null) View.INVISIBLE else View.VISIBLE
             }
@@ -647,6 +665,7 @@ class MainActivity : AppCompatActivity() {
                 filePathCallback: ValueCallback<Array<Uri>>?,
                 fileChooserParams: FileChooserParams?,
             ): Boolean {
+                if (webView !== this@MainActivity.webView) return false
                 this@MainActivity.filePathCallback?.onReceiveValue(null)
                 this@MainActivity.filePathCallback = filePathCallback
                 return try {
@@ -703,45 +722,54 @@ class MainActivity : AppCompatActivity() {
         source.removeExtra(NotificationService.EXTRA_SESSION_ID)
         setIntent(Intent(source))
         if (!GatewayUrl.isValidSessionId(sessionId)) return
-        pendingSessionId = sessionId
+        val id = source.getStringExtra(NotificationService.EXTRA_DEVICE_ID)
+        if (id == null || GatewayPrefs.devices(this).none { it.id == id }) {
+            Toast.makeText(this, "通知来源已失效，请从工作台打开会话。", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (id != GatewayPrefs.activeId(this) && !activateDevice(id)) return
+        queueNavigation(sessionId)
+    }
+
+    private fun queueNavigation(target: String?) {
+        sessionNavigation.replace(target)
         enterWorkbenchOnReady = false
-        pluginOpenAttempts = 0
-        openFallbackAttempted = false
     }
 
     private fun attemptOpenPendingSession() {
-        val sessionId = pendingSessionId ?: return
-        if (!pageLoaded || !inForeground) return
+        if (!pageLoaded || !inForeground || currentTab != GatewayTab.SESSION) return
         val base = serverBaseUrl ?: return
-        val current = webView.url ?: return
-        val uri = Uri.parse(current)
-        val baseHost = GatewayUrl.hostOf(base) ?: return
-        if (uri.host != baseHost) return
-        if (uri.path?.startsWith("/__gw/login") == true || uri.path?.startsWith("/__gw/pair") == true) return
+        val current = webView.url?.toHttpUrlOrNull() ?: return
+        if (current.resolve("/") != base.toHttpUrlOrNull()?.resolve("/")) return
+        if (current.encodedPath in setOf(LOGIN_PATH, PAIR_PATH)) return
         if (GatewayPrefs.cookieHeader(this).isNullOrBlank()) return
-        val quoted = JSONObject.quote(sessionId)
+        val attempt = sessionNavigation.next() ?: return
+        val call = if (attempt.target == NEW_SESSION) "window.__dshGatewayStartSession()"
+            else "window.__dshGatewayOpenSession(${JSONObject.quote(attempt.target)})"
+        val origin = JSONObject.quote(current.resolve("/").toString())
         webView.evaluateJavascript(
-            "(function(){try{return !!(window.__dshGatewayOpenSession && window.__dshGatewayOpenSession($quoted));}catch(e){return false;}})()",
+            "(function(){try{return location.origin+'/'===$origin && !!$call;}catch(e){return false;}})()",
         ) { result ->
-            if (pendingSessionId != sessionId) return@evaluateJavascript
-            Log.d(TAG, "session bridge result: $result")
-            if (result == "true") {
-                pendingSessionId = null
-                return@evaluateJavascript
-            }
-            pluginOpenAttempts += 1
-            if (pluginOpenAttempts <= 3) {
-                handler.postDelayed({ attemptOpenPendingSession() }, 450)
-            } else if (!openFallbackAttempted) {
-                openFallbackAttempted = true
-                pendingSessionId = null
-                webView.loadUrl("$base/?dsh_session=${Uri.encode(sessionId)}")
+            if (isDestroyed) return@evaluateJavascript
+            when (sessionNavigation.complete(attempt, result == "true")) {
+                SessionAttemptResult.ACCEPTED, SessionAttemptResult.IGNORED -> Unit
+                SessionAttemptResult.RETRY -> handler.postDelayed({
+                    if (sessionNavigation.isCurrent(attempt)) attemptOpenPendingSession()
+                }, 450)
+                SessionAttemptResult.FALLBACK -> {
+                    if (attempt.target == NEW_SESSION) {
+                        Toast.makeText(this, "无法快捷新建，请在会话页手动新建，或更新电脑端网关插件。", Toast.LENGTH_LONG).show()
+                    } else webView.loadUrl("$base/?dsh_session=${Uri.encode(attempt.target)}")
+                }
             }
         }
     }
 
     private fun syncWebSession() {
         val base = serverBaseUrl ?: return
+        val current = webView.url?.toHttpUrlOrNull() ?: return
+        if (!pageLoaded || current.resolve("/") != base.toHttpUrlOrNull()?.resolve("/")) return
+        if (current.encodedPath == LOGIN_PATH || current.encodedPath == PAIR_PATH) return
         val cookie = GatewayUrl.filterGatewayCookieHeader(
             CookieManager.getInstance().getCookie("$base/"),
         )
@@ -751,13 +779,14 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (cookie == previous) return
+        val adding = GatewayPrefs.isAdding(this)
         if (!GatewayPrefs.saveCookie(this, cookie)) {
             Toast.makeText(this, "无法保存加密登录状态，请重试。", Toast.LENGTH_LONG).show()
             return
         }
         CookieManager.getInstance().flush()
         lastRouteSyncAtMs = 0L
-        GatewayPrefs.setLastSeq(this, -1L)
+        if (adding) updateSessionNavigation()
         refreshToolbar()
         if (GatewayPrefs.notificationsEnabled(this)) ensureNotificationService(force = true)
     }
@@ -778,6 +807,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun syncRoutes(base: String, force: Boolean) {
+        if (GatewayPrefs.isAdding(this)) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (!force && lastRouteSyncAtMs != 0L && now - lastRouteSyncAtMs < 20_000L) return
         if (connectionPanel.visibility == View.VISIBLE) return
@@ -812,12 +842,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun ensureNotificationService(force: Boolean) {
         if (!inForeground) return
-        if (!GatewayPrefs.notificationsEnabled(this)) return
-        if (GatewayPrefs.cookieHeader(this).isNullOrBlank()) return
-        if (!hasNotificationPermission()) return
-        val currentStatus = GatewayPrefs.notificationStatus(this)
-        if (!force && (currentStatus == NotificationService.STATUS_AUTH_REQUIRED ||
-                currentStatus == NotificationService.STATUS_UNSUPPORTED)) {
+        if (!hasNotificationPermission() || GatewayPrefs.devices(this).none { GatewayPrefs.notificationsEnabled(this, it.id) }) {
+            NotificationService.stop(this)
             return
         }
         try {
@@ -866,7 +892,7 @@ class MainActivity : AppCompatActivity() {
         GatewayPrefs.setNotificationsEnabled(this, false)
         GatewayPrefs.setNotificationStatus(this, NotificationService.STATUS_DISABLED)
         notificationStartFailed = false
-        NotificationService.stop(this)
+        ensureNotificationService(force = false)
         refreshToolbar()
     }
 
@@ -919,7 +945,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshToolbar() {
         val presentation = notificationPresentation()
-        val gateway = serverBaseUrl?.substringAfter("://").orEmpty()
+        val gateway = GatewayPrefs.devices(this).firstOrNull { it.id == GatewayPrefs.activeId(this) }?.name
+            ?: serverBaseUrl?.substringAfter("://").orEmpty()
         settingsPanel.render(gateway, presentation, GatewayPrefs.notificationsEnabled(this))
     }
 
@@ -935,7 +962,7 @@ class MainActivity : AppCompatActivity() {
         val target = if (path == PAIR_PATH || path == LOGIN_PATH) raw else "$base/"
         val origin = serverBaseUrl
         if (path != PAIR_PATH && origin != null && origin != base && addresses.knownRoute(origin, base)) {
-            addresses.pick(base, ::showSetupError) { connectToGateway(base, "$base/") }
+            addresses.pick(base, ::showSetupError) { connectToGateway(base, "$base/", route = true) }
         } else connectToGateway(base, target)
     }
 
@@ -949,15 +976,23 @@ class MainActivity : AppCompatActivity() {
         connectToGateway(base, text)
     }
 
-    private fun connectToGateway(base: String, target: String) {
+    private fun connectToGateway(base: String, target: String, route: Boolean = false) {
         fun connect() {
             hideKeyboard()
             pageProblemUrl = null
             renderWebProblem(null)
-            switchServer(base)
+            if (route) switchServer(base) else {
+                val existing = GatewayPrefs.devices(this).firstOrNull { it.base == base }
+                if (existing != null && target == "$base/") {
+                    switchDevice(existing.id)
+                    return
+                }
+                if (GatewayPrefs.isAdding(this)) GatewayPrefs.cancelAdd(this)
+                GatewayPrefs.beginAdd(this, base)
+                resetDevicePage()
+            }
             enterWorkbenchOnReady = true
-            showWebPanel()
-            webView.loadUrl(target)
+            showWebPanel(target)
         }
         if (!GatewayUrl.isInsecurePublicHttp(base)) {
             connect()
@@ -979,27 +1014,114 @@ class MainActivity : AppCompatActivity() {
         rootView.requestFocus()
     }
 
+    private fun clearGatewayCookies(base: String) {
+        // WebView shares cookies across ports and a plain-text cookie cannot overwrite a Secure
+        // one, so expire both schemes for this host before restoring the selected device.
+        val manager = CookieManager.getInstance()
+        val url = base.toHttpUrlOrNull() ?: return
+        for (scheme in listOf("http", "https")) {
+            val secure = if (scheme == "https") "; Secure" else ""
+            val origin = url.newBuilder().scheme(scheme)
+                .port(if (scheme == "https") 443 else 80)
+                .encodedPath("/").query(null).fragment(null).build().toString()
+            val names = manager.getCookie(origin).orEmpty().split(';')
+                .map { it.substringBefore('=').trim() }
+                .filter { it.isNotBlank() }
+                .toSet() + listOf("gw_session", "gw_device")
+            for (name in names) {
+                manager.setCookie(origin, "$name=; Max-Age=0; Path=/; HttpOnly$secure")
+            }
+        }
+    }
+
+    private fun resetDevicePage() {
+        addresses.stop()
+        workbenchPanel.stop()
+        lastRouteSyncAtMs = 0L
+        queueNavigation(null)
+        filePathCallback?.onReceiveValue(null)
+        filePathCallback = null
+        pageLoaded = false
+        pageProblemUrl = null
+        val previous = webView
+        val parent = previous.parent as FrameLayout
+        val index = parent.indexOfChild(previous)
+        previous.stopLoading()
+        parent.removeView(previous)
+        webView = WebView(this).apply {
+            id = R.id.web_view
+            setBackgroundResource(R.color.surface)
+        }
+        parent.addView(webView, index, FrameLayout.LayoutParams(-1, -1))
+        previous.destroy()
+        configureWebView()
+        renderWebProblem(null)
+        serverBaseUrl?.let(::clearGatewayCookies)
+        serverBaseUrl = GatewayPrefs.serverBaseUrl(this)
+        serverBaseUrl?.let { base ->
+            clearGatewayCookies(base)
+            GatewayPrefs.cookieHeader(this)?.let { restoreWebViewCookie(base, it) }
+        }
+        workbenchPanel.renderDevices()
+        connectionPanel.renderDevices()
+        refreshToolbar()
+        ensureNotificationService(force = false)
+    }
+
+    private fun activateDevice(id: String): Boolean {
+        if (GatewayPrefs.isAdding(this)) GatewayPrefs.cancelAdd(this)
+        if (!GatewayPrefs.select(this, id)) return false
+        resetDevicePage()
+        return true
+    }
+
+    private fun switchDevice(id: String) {
+        val fromConnections = connectionPanel.isShown
+        if (id != GatewayPrefs.activeId(this) && !activateDevice(id)) return
+        if (fromConnections) {
+            showConnection()
+            return
+        }
+        showWorkbench()
+        serverBaseUrl?.let { syncRoutes(it, force = true) }
+    }
+
+    private fun cancelAdding() {
+        GatewayPrefs.cancelAdd(this)
+        resetDevicePage()
+        if (serverBaseUrl == null) showSetupPanel() else showConnection()
+    }
+
+    private fun removeDevice(id: String) {
+        val current = id == GatewayPrefs.activeId(this)
+        val bases = GatewayPrefs.bases(this, id)
+        GatewayPrefs.remove(this, id)
+        bases.forEach { base ->
+            clearGatewayCookies(base)
+            android.webkit.WebStorage.getInstance().deleteOrigin(base)
+        }
+        if (current) {
+            resetDevicePage()
+            if (serverBaseUrl == null) showSetupPanel() else showConnection()
+        } else {
+            serverBaseUrl?.let { base -> GatewayPrefs.cookieHeader(this)?.let { restoreWebViewCookie(base, it) } }
+            connectionPanel.renderDevices()
+            ensureNotificationService(force = false)
+        }
+    }
+
     private fun switchServer(base: String) {
         if (base == serverBaseUrl) return
-        addresses.stop()
-        lastRouteSyncAtMs = 0L
-        NotificationService.stop(this)
-        GatewayPrefs.setLastSeq(this, -1L)
-        GatewayPrefs.setNotificationStatus(this, NotificationService.STATUS_DISABLED)
+        val pending = pendingSessionId
         GatewayPrefs.setServerBaseUrl(this, base)
-        serverBaseUrl = base
-        GatewayPrefs.cookieHeader(this)?.let { restoreWebViewCookie(base, it) }
-        pendingSessionId = null
-        pageLoaded = false
-        webView.stopLoading()
-        webView.clearHistory()
-        refreshToolbar()
+        resetDevicePage()
+        if (pending != null) queueNavigation(pending)
     }
 
     private fun switchRouteSmoothly(best: String) {
         if (best == serverBaseUrl) return
+        if (sessionNavigation.isBusy || GatewayPrefs.isAdding(this)) return
         switchServer(best)
-        ensureNotificationService(force = true)
         if (workbenchPanel.visibility == View.VISIBLE) {
             workbenchPanel.stop()
             workbenchPanel.start()
@@ -1015,7 +1137,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showWebPanel() {
+    private fun showWebPanel(target: String? = null) {
         workbenchPanel.stop()
         connectionPanel.visibility = View.GONE
         settingsPanel.visibility = View.GONE
@@ -1029,7 +1151,8 @@ class MainActivity : AppCompatActivity() {
         bottomNav.setBackdropSource(null)
         revealPage(webContainer)
         val base = serverBaseUrl
-        if (base != null && webView.url == null) {
+        if (target != null) webView.loadUrl(target)
+        else if (base != null && webView.url == null) {
             GatewayPrefs.cookieHeader(this)?.let { restoreWebViewCookie(base, it) }
             webView.loadUrl("$base/")
         }
@@ -1044,6 +1167,7 @@ class MainActivity : AppCompatActivity() {
         settingsPanel.visibility = View.GONE
         setupPanel.visibility = View.GONE
         webContainer.visibility = View.GONE
+        queueNavigation(null)
         workbenchPanel.visibility = View.VISIBLE
         bottomNav.visibility = View.VISIBLE
         bottomNav.select(GatewayTab.WORKBENCH)
@@ -1065,17 +1189,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openSessionFromWorkbench(sessionId: String) {
-        if (!GatewayUrl.isValidSessionId(sessionId) || serverBaseUrl == null) return
-        pendingSessionId = sessionId
-        pluginOpenAttempts = 0
-        openFallbackAttempted = false
-        enterWorkbenchOnReady = false
+        if (sessionId != NEW_SESSION && !GatewayUrl.isValidSessionId(sessionId)) return
+        if (serverBaseUrl == null || pendingSessionId == sessionId) return
+        queueNavigation(sessionId)
         showWebPanel()
         attemptOpenPendingSession()
     }
 
     private fun showSetupPanel(manual: Boolean = false, preserveInput: Boolean = false) {
-        if (!preserveInput) serverUrlInput.setText(serverBaseUrl.orEmpty())
+        if (!preserveInput) serverUrlInput.setText(if (connectionPanel.isShown) "" else serverBaseUrl.orEmpty())
         setupCancelButton.visibility = if (serverBaseUrl == null) View.GONE else View.VISIBLE
         webContainer.visibility = View.GONE
         workbenchPanel.stop()
@@ -1135,6 +1257,7 @@ class MainActivity : AppCompatActivity() {
         workbenchPanel.visibility = View.GONE
         settingsPanel.visibility = View.GONE
         connectionPanel.visibility = View.VISIBLE
+        connectionPanel.renderDevices()
         connectionPanel.setAutoEnabled(addresses.automatic)
         bottomNav.visibility = View.VISIBLE
         bottomNav.select(GatewayTab.SETTINGS)
@@ -1185,8 +1308,7 @@ class MainActivity : AppCompatActivity() {
     private fun showGatewayLogin() {
         val base = serverBaseUrl ?: return
         enterWorkbenchOnReady = false
-        showWebPanel()
-        webView.loadUrl("$base$LOGIN_PATH")
+        showWebPanel("$base$LOGIN_PATH")
     }
 
     private fun openNotificationSettings() {
@@ -1217,7 +1339,7 @@ class MainActivity : AppCompatActivity() {
         TideConfirmDialog(
             this,
             heading = "清除本机登录？",
-            message = "会退出此 App 内的所有网关登录，并关闭后台通知。此操作不会撤销电脑端的设备凭证。",
+            message = "只退出当前设备的登录，并关闭它的后台通知。此操作不会撤销电脑端的设备凭证。",
             confirmLabel = "清除",
             destructive = true,
             onConfirm = {
@@ -1225,15 +1347,8 @@ class MainActivity : AppCompatActivity() {
                 disableNotifications()
                 GatewayPrefs.clearLogins(this)
                 GatewayPrefs.setLastSeq(this, -1L)
-                val cookies = CookieManager.getInstance()
-                pendingSessionId = null
-                webView.stopLoading()
-                cookies.removeAllCookies {
-                    if (isDestroyed) return@removeAllCookies
-                    cookies.flush()
-                    webView.clearHistory()
-                    showGatewayLogin()
-                }
+                resetDevicePage()
+                showGatewayLogin()
             },
         ).show()
     }

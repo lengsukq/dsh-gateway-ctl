@@ -15,7 +15,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import androidx.appcompat.widget.AppCompatButton
-import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -37,6 +37,8 @@ import java.util.concurrent.TimeUnit
  * surface.
  */
 internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
+    var onSwitchDevice: (String) -> Unit = {}
+    var onNewSession: () -> Unit = {}
     var onOpenSession: (String) -> Unit = {}
     var onOpenConnection: () -> Unit = {}
     var onUnreadChange: (Int) -> Unit = {}
@@ -67,7 +69,12 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
     private val search = EditText(context)
     private val countLabel = context.tideText("", 13f, R.color.text_secondary, 500)
     private val segments = TideSegmentedControl(context)
-    private val refreshButton = AppCompatButton(context)
+    private val deviceButton = GatewayDeviceButton(context) { onSwitchDevice(it) }
+    private val newSession = context.tidePrimaryButton("新建会话", R.drawable.ic_panel_add)
+    private val refreshButton = context.tideIconButton(R.drawable.ic_panel_refresh, "刷新任务")
+    private val workHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var deviceId: String? = null
+    private var deviceGeneration = 0
     private val contentList = LinearLayout(context)
     private val errorBanner = context.tideText("", 13f, R.color.status_warning, 500, lineSpacing = 1.3f)
     private var skeletonAnimator: ObjectAnimator? = null
@@ -117,37 +124,19 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
     }
 
     private fun buildHeader() {
-        val heading = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        column.addView(context.tideDisplay("工作台"))
-        heading.addView(column, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        refreshButton.apply {
-            text = "刷新"
-            isAllCaps = false
-            stateListAnimator = null
-            textSize = 14f
-            typeface = context.tideTypeface(600)
-            setTextColor(context.tideColor(R.color.brand))
-            background = context.tidePanel(Tide.TASK_RADIUS, interactive = true)
-            minimumHeight = tideDp(48)
-            minHeight = tideDp(48)
-            minimumWidth = tideDp(48)
-            setPadding(tideDp(14), 0, tideDp(14), 0)
-            includeFontPadding = false
-            compoundDrawablePadding = tideDp(6)
-            compoundDrawableTintList = ContextCompat.getColorStateList(context, R.color.brand)
-            setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_panel_refresh, 0, 0, 0)
-            tidePressScale(0.96f)
-            setOnClickListener { refresh() }
+        val stacked = resources.configuration.run { screenWidthDp < 390 || fontScale > 1.15f }
+        val heading = LinearLayout(context).apply {
+            orientation = if (stacked) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        heading.addView(refreshButton, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ))
-        page.column.addView(heading, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ))
+        heading.addView(deviceButton, if (stacked) LinearLayout.LayoutParams(-1, -2) else LinearLayout.LayoutParams(0, -2, 1f))
+        val actions = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+        refreshButton.setOnClickListener { refresh() }
+        newSession.setOnClickListener { onNewSession() }
+        actions.addView(refreshButton, LinearLayout.LayoutParams(tideDp(48), tideDp(48)))
+        actions.addView(newSession, LinearLayout.LayoutParams(if (stacked) 0 else -2, -2, if (stacked) 1f else 0f))
+        heading.addView(actions, LinearLayout.LayoutParams(if (stacked) -1 else -2, -2))
+        page.column.addView(heading)
     }
 
     private fun buildHero() {
@@ -183,10 +172,7 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
         heroPrimary.setOnClickListener {
             val data = snapshot ?: return@setOnClickListener
             search.text.clear()
-            activeFilter = if (data.waitingCount > 0) TaskFilter.WAITING else TaskFilter.RUNNING
-            animateNextList = true
-            segments.setSelectedIndex(activeFilter.ordinal)
-            render()
+            setFilter(if (data.waitingCount > 0) TaskFilter.WAITING else TaskFilter.RUNNING)
         }
         heroNotices.setOnClickListener { showNotifications() }
         heroConnect.setOnClickListener { onOpenConnection() }
@@ -317,11 +303,7 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
         }
 
     private fun buildFilters() {
-        segments.onSelected = { index ->
-            activeFilter = TaskFilter.entries[index]
-            animateNextList = true
-            render()
-        }
+        segments.onSelected = { index -> setFilter(TaskFilter.entries[index]) }
         segments.setLabels(listOf("全部 0", "待处理 0", "运行中 0", "已结束 0"))
         controlDeck.addView(segments, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -329,18 +311,42 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
         ))
     }
 
+    fun renderDevices() {
+        val active = deviceButton.renderDevices()
+        newSession.setTideVisible(active != null)
+        refreshButton.setTideVisible(active != null)
+        if (deviceId == active?.id) return
+        val resume = started
+        stop()
+        deviceId = active?.id
+        openSheet?.dismiss()
+        snapshot = null
+        search.text.clear()
+        val savedFilter = deviceId?.let { preferences.getString("filter:$it", null) }
+        activeFilter = TaskFilter.entries.firstOrNull { it.name == savedFilter } ?: TaskFilter.ALL
+        offlineNotice = null
+        noticeError = null
+        renderedTaskSignature = ""
+        onUnreadChange(0)
+        render()
+        if (resume) {
+            started = true
+            refresh()
+        }
+    }
+
     fun start() {
+        renderDevices()
         if (started) return
         started = true
         render()
         refresh()
     }
 
-    fun filter(): TaskFilter = activeFilter
-
-    fun setFilter(filter: TaskFilter) {
+    private fun setFilter(filter: TaskFilter) {
         if (activeFilter == filter) return
         activeFilter = filter
+        deviceId?.let { preferences.edit { putString("filter:$it", filter.name) } }
         animateNextList = true
         render()
     }
@@ -348,6 +354,8 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
     fun stop() {
         started = false
         generation += 1
+        deviceGeneration += 1
+        markingRead = false
         workHandler.removeCallbacksAndMessages(null)
         loading = false
         skeletonAnimator?.cancel()
@@ -356,19 +364,22 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
 
     private fun refresh() {
         if (!started || loading) return
-        val base = GatewayPrefs.serverBaseUrl(context)
-        val cookie = GatewayPrefs.cookieHeader(context)
+        val id = deviceId ?: return
+        if (id != GatewayPrefs.activeId(context)) return
+        val base = GatewayPrefs.serverBaseUrl(context, id)
+        val cookie = GatewayPrefs.cookieHeader(context, id)
         if (base.isNullOrBlank() || cookie.isNullOrBlank()) {
+            snapshot = null
+            onUnreadChange(0)
             offlineNotice = "需要连接网关并登录后才能读取任务。"
             render()
             return
         }
         if (snapshot == null) {
-            val cached = context.getSharedPreferences(CACHE_NAME, Context.MODE_PRIVATE).getString(base, null)
-            if (cached != null) snapshot = runCatching { ActivitySnapshot.fromJson(cached) }.getOrNull()
-            if (snapshot != null) {
+            snapshot = context.cachedSnapshot(id)
+            snapshot?.let {
                 offlineNotice = "正在刷新最近一次保存的任务。"
-                onUnreadChange(snapshot!!.unreadCount)
+                onUnreadChange(it.unreadCount)
             }
         }
         loading = true
@@ -383,9 +394,10 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
         workClient.newCall(request).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 workHandler.post {
-                    if (requestGeneration != generation || !started) return@post
+                    if (requestGeneration != generation || !started || id != GatewayPrefs.activeId(context)) return@post
                     loading = false
-                    offlineNotice = "无法刷新任务，显示的是上次结果。请检查连接后重试。"
+                    offlineNotice = if (snapshot == null) "无法读取任务，请检查连接后重试。"
+                        else "无法刷新任务，显示的是上次结果。请检查连接后重试。"
                     render()
                     scheduleRefresh()
                 }
@@ -406,15 +418,14 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
                     }
                 }
                 workHandler.post {
-                    if (requestGeneration != generation || !started) return@post
+                    if (requestGeneration != generation || !started || id != GatewayPrefs.activeId(context)) return@post
                     loading = false
                     result.fold(
                         onSuccess = { next ->
                             snapshot = next
                             offlineNotice = null
                             onUnreadChange(next.unreadCount)
-                            context.getSharedPreferences(CACHE_NAME, Context.MODE_PRIVATE).edit()
-                                .putString(base, next.toCacheJson()).apply()
+                            context.saveSnapshot(id, next)
                         },
                         onFailure = { error ->
                             offlineNotice = error.message ?: "无法刷新任务。"
@@ -516,7 +527,7 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
 
     private fun renderRefresh() {
         refreshButton.isEnabled = !loading
-        refreshButton.text = if (loading) "同步中" else "刷新"
+        refreshButton.contentDescription = if (loading) "正在同步任务" else "刷新任务"
         refreshButton.alpha = if (loading) 0.6f else 1f
     }
 
@@ -849,9 +860,11 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
     }
 
     private fun markRead(eventIds: List<String>?) {
-        if (markingRead) return
-        val base = GatewayPrefs.serverBaseUrl(context) ?: return
-        val cookie = GatewayPrefs.cookieHeader(context) ?: return
+        val id = deviceId ?: return
+        if (markingRead || !started || id != GatewayPrefs.activeId(context)) return
+        val requestGeneration = deviceGeneration
+        val base = GatewayPrefs.serverBaseUrl(context, id) ?: return
+        val cookie = GatewayPrefs.cookieHeader(context, id) ?: return
         markingRead = true
         noticeError = null
         val payload = if (eventIds == null) JSONObject().put("all", true)
@@ -866,6 +879,7 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
         workClient.newCall(request).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 workHandler.post {
+                    if (requestGeneration != deviceGeneration || id != GatewayPrefs.activeId(context)) return@post
                     markingRead = false
                     noticeError = "未能保存通知的已读状态，请检查连接后重试。"
                     render()
@@ -876,6 +890,7 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
             override fun onResponse(call: Call, response: Response) {
                 val success = response.use { it.isSuccessful }
                 workHandler.post {
+                    if (requestGeneration != deviceGeneration || id != GatewayPrefs.activeId(context)) return@post
                     markingRead = false
                     if (!success) {
                         noticeError = "未能保存通知的已读状态，请重试。"
@@ -886,8 +901,16 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
                     val current = snapshot ?: return@post
                     val nextIds = if (eventIds == null) current.events.map { it.eventId }.toSet()
                     else current.readEventIds + eventIds
-                    snapshot = current.copy(readEventIds = nextIds)
-                    onUnreadChange(snapshot!!.unreadCount)
+                    val next = current.copy(readEventIds = nextIds)
+                    // A snapshot already in flight may still contain the old unread set.
+                    if (loading) {
+                        generation++
+                        loading = false
+                        scheduleRefresh()
+                    }
+                    snapshot = next
+                    context.saveSnapshot(id, next)
+                    onUnreadChange(next.unreadCount)
                     render()
                     openSheet?.let { populateNoticeSheet(it) }
                 }
@@ -912,16 +935,14 @@ internal class GatewayWorkbenchView(context: Context) : FrameLayout(context) {
     }
 
     private companion object {
-        const val CACHE_NAME = "gateway_workbench_cache"
         val workClient: OkHttpClient = OkHttpClient.Builder()
             .callTimeout(8, TimeUnit.SECONDS)
             .build()
-        val workHandler = android.os.Handler(android.os.Looper.getMainLooper())
     }
 }
 
 /** Retain every field the workbench needs when a fresh response is temporarily unavailable. */
-private fun ActivitySnapshot.toCacheJson(): String {
+internal fun ActivitySnapshot.toCacheJson(): String {
     fun ActivityTask.json() = JSONObject()
         .put("sessionId", sessionId).put("title", title).put("workspace", workspace)
         .put("state", state).put("pendingKinds", org.json.JSONArray(pendingKinds))

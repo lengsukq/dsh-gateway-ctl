@@ -7,6 +7,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.widget.SwitchCompat
@@ -21,6 +22,9 @@ internal interface GatewayAddressPanel {
  * route is a deliberate page, not a form floating over another page.
  */
 internal class GatewayConnectionView(context: Context) : FrameLayout(context), GatewayAddressPanel {
+    var onSwitchDevice: (String) -> Unit = {}
+    var onRemoveDevice: (String) -> Unit = {}
+    var onRenameDevice: (String, String) -> Unit = { _, _ -> }
     var onRefreshAddresses: () -> Unit = {}
     var onPickAddress: (String) -> Unit = {}
     var onAutoChanged: (Boolean) -> Unit = {}
@@ -30,6 +34,11 @@ internal class GatewayConnectionView(context: Context) : FrameLayout(context), G
     var onScrollChanged: (scrollY: Int, deltaY: Int) -> Unit = { _, _ -> }
 
     private val page = TidePage(context)
+    private val deviceButton = GatewayDeviceButton(context) { onSwitchDevice(it) }
+    private val management = LinearLayout(context)
+    private val currentCard = LinearLayout(context)
+    private val refresh = context.tideIconButton(R.drawable.ic_panel_refresh, "刷新地址并测速")
+    private var activeDevice: GatewayDevice? = null
     private val autoListener = android.widget.CompoundButton.OnCheckedChangeListener { _, checked ->
         onAutoChanged(checked)
     }
@@ -66,14 +75,13 @@ internal class GatewayConnectionView(context: Context) : FrameLayout(context), G
     private val messageView = context.tideText("", 13f, R.color.text_secondary, 500, lineSpacing = 1.3f)
     private val addressList = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val addressesHeading = context.tideText("连接地址", 14f, R.color.text_secondary, 600)
-    private var rows: List<Triple<String, String, String>> = emptyList()
-    private var currentBase: String = ""
 
     init {
         addView(page, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         page.onScrollChanged = { scrollY, deltaY -> onScrollChanged(scrollY, deltaY) }
         page.attachCollapsedHeader("连接")
         buildHeader()
+        buildDeviceControls()
         buildCurrentCard()
         messageView.apply {
             background = context.tidePanel(28)
@@ -94,6 +102,7 @@ internal class GatewayConnectionView(context: Context) : FrameLayout(context), G
             ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = tideDp(10) })
         buildActions()
+        renderDevices()
     }
 
     private fun buildHeader() {
@@ -103,7 +112,6 @@ internal class GatewayConnectionView(context: Context) : FrameLayout(context), G
         }
         header.gravity = Gravity.CENTER_VERTICAL
         header.addView(context.tideDisplay("连接"), LinearLayout.LayoutParams(0, -2, 1f))
-        val refresh = context.tideIconButton(R.drawable.ic_panel_refresh, "刷新地址并测速")
         refresh.setOnClickListener {
             if (Tide.motionEnabled()) {
                 refresh.animate().rotationBy(360f).setDuration(Tide.MOTION_EMPHASIS).start()
@@ -114,8 +122,73 @@ internal class GatewayConnectionView(context: Context) : FrameLayout(context), G
         page.column.addView(header)
     }
 
+    private fun buildDeviceControls() {
+        val stacked = resources.configuration.run { screenWidthDp < 390 || fontScale > 1.15f }
+        val controls = LinearLayout(context).apply {
+            orientation = if (stacked) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        controls.addView(deviceButton, if (stacked) LinearLayout.LayoutParams(-1, -2) else LinearLayout.LayoutParams(0, -2, 1f))
+        management.addView(context.tideSecondaryButton("改名").apply {
+            setOnClickListener { activeDevice?.let(::renameDevice) }
+        })
+        management.addView(context.tideSecondaryButton("移除").apply {
+            setTextColor(context.tideColor(R.color.status_error))
+            setOnClickListener { activeDevice?.let(::confirmRemoval) }
+        })
+        controls.addView(management, LinearLayout.LayoutParams(-2, -2))
+        page.column.addView(controls, LinearLayout.LayoutParams(-1, -2).apply { topMargin = tideDp(12) })
+    }
+
+    fun renderDevices() {
+        val active = deviceButton.renderDevices()
+        val switched = activeDevice?.id != active?.id
+        activeDevice = active
+        management.setTideVisible(active != null)
+        currentCard.setTideVisible(active != null)
+        refresh.setTideVisible(active != null)
+        if (switched || active == null) {
+            showMessage("")
+            addressList.removeAllViews()
+            addressesHeading.setTideVisible(false)
+            activeName.text = "当前地址"
+            activeUrl.text = active?.base.orEmpty()
+            activeLatency.text = ""
+        }
+    }
+
+    private fun renameDevice(device: GatewayDevice) {
+        val sheet = TideSheet(context, "修改设备名称")
+        val input = EditText(context).apply {
+            hint = "设备名称"
+            setSingleLine()
+            setText(device.name)
+            selectAll()
+            minimumHeight = tideDp(48)
+        }
+        sheet.content.addView(input)
+        sheet.content.addView(context.tidePrimaryButton("保存").apply {
+            setOnClickListener {
+                val name = input.text.toString().trim()
+                if (name.isEmpty() || name.length > 40) {
+                    input.error = "请输入 1 至 40 个字符"
+                    return@setOnClickListener
+                }
+                sheet.dismiss()
+                if (name != device.name) onRenameDevice(device.id, name)
+            }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = tideDp(16) })
+        sheet.show()
+    }
+
+    private fun confirmRemoval(device: GatewayDevice) {
+        TideConfirmDialog(context, "移除「${device.name}」？",
+            "将从本机删除此设备的登录信息和任务缓存，不影响电脑端会话。重新连接需再次登录或配对。",
+            "移除", destructive = true) { onRemoveDevice(device.id) }.show()
+    }
+
     private fun buildCurrentCard() {
-        val card = LinearLayout(context).apply {
+        val card = currentCard.apply {
             orientation = LinearLayout.VERTICAL
             background = context.tideHeroBackground()
             clipToOutline = true
@@ -190,9 +263,12 @@ internal class GatewayConnectionView(context: Context) : FrameLayout(context), G
     }
 
     private fun buildActions() {
-        val buttons = LinearLayout(context).apply {
-            orientation = if (resources.configuration.fontScale > 1.25f) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        page.column.addView(context.tideText("添加设备", 14f, R.color.text_secondary, 600).apply {
             setPadding(0, tideDp(20), 0, 0)
+        })
+        val buttons = LinearLayout(context).apply {
+            orientation = if (resources.configuration.fontScale > 1.25f || resources.configuration.screenWidthDp < 360) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            setPadding(0, tideDp(10), 0, 0)
         }
         val scan = context.tidePrimaryButton("扫码配对", R.drawable.ic_qr_scan).apply {
             setOnClickListener { onScan() }
@@ -232,8 +308,7 @@ internal class GatewayConnectionView(context: Context) : FrameLayout(context), G
     }
 
     override fun showAddresses(rows: List<Triple<String, String, String>>, current: String) {
-        this.rows = rows
-        currentBase = current
+        renderDevices()
         val active = rows.firstOrNull { it.first == current }
         activeName.text = active?.second?.ifBlank { current.substringAfter("://") } ?: "尚未选择地址"
         activeUrl.text = current

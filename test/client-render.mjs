@@ -245,14 +245,19 @@ try {
   failed += 1;
 }
 
-// 会话深链：查询参数被消费后清除，WebView 的全局桥只调用官方 uiWorkspace.openSession
+// 会话深链与 WebView 桥：通过 uiWorkspace 打开已有会话或发起新会话。
 try {
   const opened = [];
+  const starts = [];
+  const uiWorkspace = {
+    openSession(sessionId) { opened.push(sessionId); },
+    startSession(...args) { starts.push(args); },
+  };
   let disposeDeepLink = null;
   const deepLinkCtx = {
     inject(deps, callback) {
       if (!deps.includes('uiWorkspace')) return;
-      const dispose = callback({ uiWorkspace: { openSession(sessionId) { opened.push(sessionId); } } });
+      const dispose = callback({ uiWorkspace });
       if (typeof dispose === 'function') disposeDeepLink = dispose;
     },
     slots: { inject(_name, callback) { callback(); }, register() { return () => {}; } },
@@ -270,7 +275,24 @@ try {
   if (sandbox.window.__dshGatewayOpenSession('sess-99') !== true || opened.at(-1) !== 'sess-99') throw new Error('global session bridge failed');
   if (sandbox.window.__dshGatewayOpenSession('bad id') !== false) throw new Error('invalid session id must be rejected');
   if (opened.length !== 2) throw new Error('invalid session id reached uiWorkspace');
+  const start = sandbox.window.__dshGatewayStartSession;
+  if (start() !== true || starts.length !== 1 || starts[0].length !== 0) throw new Error('expected one synchronous startSession() dispatch');
+  const originalStart = uiWorkspace.startSession;
+  delete uiWorkspace.startSession;
+  if (start() !== false) throw new Error('missing startSession must return false');
+  const failure = new Error('start failed');
+  uiWorkspace.startSession = () => { throw failure; };
+  let warning;
+  sandbox.console = { ...console, warn(_message, error) { warning = error; } };
+  try {
+    if (start() !== false || warning !== failure) throw new Error('startSession failure not reported');
+  } finally {
+    sandbox.console = console;
+  }
+  uiWorkspace.startSession = originalStart;
   disposeDeepLink?.();
+  if (sandbox.window.__dshGatewayStartSession || sandbox.window.__dshGatewayOpenSession) throw new Error('session bridges not removed');
+  if (start() !== false || starts.length !== 1) throw new Error('disposed bridge started a session');
   console.log('✓ 会话深链与 WebView 全局桥正常');
 } catch (e) {
   console.error(`✗ 会话深链测试失败\n${(e && e.stack) || e}`);
